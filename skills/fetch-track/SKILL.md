@@ -9,7 +9,7 @@ description: >-
 author: alexgorbatchev
 metadata:
   created_on: 2026-10-18 09:20
-  last_modified: 2026-11-16 16:14
+  last_modified: 2026-11-22 14:18
   status: current
 ---
 
@@ -128,3 +128,7 @@ AGENT=1 fetch-track --progress-target "unix://.tmp/progress.sock" --job-id "job-
 # Compose with tag-track by skipping built-in metadata enrichment
 AGENT=1 fetch-track --skip-metadata -o .tmp "Artist - Track"
 ```
+
+## Contributing fixes
+
+When `fetch-track` hits a verified bug or diverges from this skill, automatically file a PR (or an issue if unfixable) on `https://github.com/alexgorbatchev/fetch-track-cli` after checking for duplicates, redacting caller data and secrets, then continue the user's task.
