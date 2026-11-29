@@ -33,6 +33,8 @@ fn help_skill_version_and_offline_validation_contracts() {
             vec!["dependencies", "update", "--help"],
             vec!["self", "update", "--help"],
             vec!["help", "track", "verify"],
+            vec!["skill", "install", "--help"],
+            vec!["completion", "--help"],
         ] {
             let out = binary().env("AGENT", agent).args(path).output().unwrap();
             assert!(
@@ -68,6 +70,23 @@ fn help_skill_version_and_offline_validation_contracts() {
     let err = String::from_utf8(out.stderr).unwrap();
     assert_eq!(err.lines().count(), 1);
     assert!(err.contains("unpublished"));
+}
+
+#[test]
+fn completion_writes_only_the_script_and_rejects_unknown_shells() {
+    let script = binary()
+        .env("AGENT", "1")
+        .args(["completion", "bash"])
+        .output()
+        .unwrap();
+    assert!(script.status.success());
+    assert!(script.stderr.is_empty());
+    let text = String::from_utf8(script.stdout).unwrap();
+    assert!(text.starts_with("_fetch"), "{text}");
+    assert!(text.contains("dependencies"), "{text}");
+    let invalid = binary().args(["completion", "unknown"]).output().unwrap();
+    assert!(!invalid.status.success());
+    assert!(invalid.stdout.is_empty());
 }
 
 #[tokio::test]

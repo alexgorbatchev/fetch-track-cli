@@ -240,7 +240,10 @@ pub async fn execute(matches: &ArgMatches, mode: Mode, token: &CancellationToken
         )?);
     }
     let root = command(mode)?;
-    if cli_command_kit::write_skill(&root, matches, &help_options(), &mut std::io::stdout())? {
+    let mut output = std::io::stdout();
+    if cli_command_kit::write_completion(&root, matches, &mut output)?
+        || cli_command_kit::write_skill(&root, matches, &help_options(), &mut output)?
+    {
         return Ok(());
     }
     if matches.subcommand_name() == Some("self") {

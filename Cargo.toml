@@ -13,7 +13,7 @@ path = "src/main.rs"
 [dependencies]
 cli-event-stream = { path = "crates/cli-event-stream" }
 audio-metadata = { path = "crates/audio-metadata" }
-cli-command-kit = { git = "https://github.com/alexgorbatchev/cli-command-kit-rust.git", rev = "dead4a60e08c7a84bc77ef329b220bfecd57627b" }
+cli-command-kit = { git = "https://github.com/alexgorbatchev/cli-command-kit-rust.git", rev = "e0c4b362ee18003dca18530b37f2dbcb5fc0069b" }
 cli-deps = { git = "https://github.com/alexgorbatchev/deps-rust.git", rev = "06917eb064c4c02fba0d129494fc60567ffb4242" }
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4.6", features = ["derive", "env", "string"] }
