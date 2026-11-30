@@ -648,7 +648,7 @@ dependencies = [
 
 [[package]]
 name = "fetch-track-cli"
-version = "1.13.0"
+version = "1.13.1"
 dependencies = [
  "audio-metadata",
  "axum",

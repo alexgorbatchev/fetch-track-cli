@@ -1,10 +1,5 @@
+mod edit;
 use crate::{CancellationToken, Error, Result, metadata::Metadata};
-use lofty::{
-    config::WriteOptions,
-    file::TaggedFileExt,
-    picture::{Picture, PictureType},
-    tag::{Accessor, ItemKey, Tag, TagExt},
-};
 use std::{
     io::Cursor,
     path::{Path, PathBuf},
@@ -58,8 +53,8 @@ pub fn square_art(bytes: &[u8]) -> Result<Vec<u8>> {
     Ok(out.into_inner())
 }
 
-/// A partial update: absent fields retain their existing native tags.
-#[derive(Clone, Debug, Default)]
+/// A partial update: `None` keeps a field and an empty value clears it.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct TagUpdate {
     pub title: Option<String>,
     pub artist: Option<String>,
@@ -67,6 +62,7 @@ pub struct TagUpdate {
     pub genre: Option<String>,
     pub date: Option<String>,
     pub comment: Option<String>,
+    /// Encoded cover, embedded as it is, that replaces every embedded picture.
     pub artwork: Option<Vec<u8>>,
 }
 
@@ -86,7 +82,8 @@ pub fn write(
     let ext = source
         .extension()
         .and_then(|e| e.to_str())
-        .ok_or_else(|| Error::Invalid("audio file has no extension".into()))?;
+        .map(|ext| format!(".{ext}"))
+        .unwrap_or_default();
     let same = source == target
         || (target.exists() && std::fs::canonicalize(source)? == std::fs::canonicalize(target)?);
     if target.exists() && !same {
@@ -97,7 +94,7 @@ pub fn write(
     }
     let mut staged = tempfile::Builder::new()
         .prefix(".audio-metadata-")
-        .suffix(&format!(".{ext}"))
+        .suffix(&ext)
         .tempfile_in(out_dir)?;
     let mut input = std::fs::File::open(source)?;
     use std::io::{Read, Write};
@@ -110,41 +107,12 @@ pub fn write(
         }
         staged.write_all(&buffer[..count])?;
     }
-    let mut file =
-        lofty::read_from_path(staged.path()).map_err(|e| Error::Metadata(e.to_string()))?;
-    let tag_type = file.primary_tag_type();
-    if file.primary_tag().is_none() {
-        file.insert_tag(Tag::new(tag_type));
-    }
-    let tag = file.primary_tag_mut().expect("inserted primary tag");
-    if let Some(v) = &update.title {
-        tag.set_title(v.clone());
-    }
-    if let Some(v) = &update.artist {
-        tag.set_artist(v.clone());
-    }
-    if let Some(v) = &update.album {
-        tag.set_album(v.clone());
-    }
-    if let Some(v) = &update.genre {
-        tag.set_genre(v.clone());
-    }
-    if let Some(v) = &update.date {
-        tag.insert_text(ItemKey::RecordingDate, v.clone());
-    }
-    if let Some(v) = &update.comment {
-        tag.set_comment(v.clone());
-    }
-    if let Some(bytes) = &update.artwork {
-        let bytes = square_art(bytes)?;
-        let mut picture = Picture::from_reader(&mut Cursor::new(bytes))
-            .map_err(|e| Error::Metadata(e.to_string()))?;
-        picture.set_pic_type(PictureType::CoverFront);
-        tag.remove_picture_type(PictureType::CoverFront);
-        tag.push_picture(picture);
-    }
-    tag.save_to_path(staged.path(), WriteOptions::default().use_id3v23(true))
-        .map_err(|e| Error::Metadata(e.to_string()))?;
+    staged.flush()?;
+    edit::edit(staged.path(), update)?;
+    // A temporary file is private; the result keeps the source's permissions.
+    staged
+        .as_file()
+        .set_permissions(input.metadata()?.permissions())?;
     staged.as_file().sync_all()?;
     crate::check_cancel(token)?;
     if same {
@@ -210,7 +178,7 @@ pub fn apply(
             metadata.provider,
             metadata.fetched_at.format("%Y-%m-%d")
         )),
-        artwork: art.map(<[u8]>::to_vec),
+        artwork: art.map(square_art).transpose()?,
     };
     for target in alternatives(out_dir, &stem, ext) {
         if target.exists() && !same_file(source, &target) {
@@ -240,7 +208,11 @@ pub fn clean_output(source: &Path, out_dir: &Path) -> Result<PathBuf> {
         return Ok(source.to_owned());
     }
     let mut staged = tempfile::NamedTempFile::new_in(out_dir)?;
-    std::io::copy(&mut std::fs::File::open(source)?, &mut staged)?;
+    let mut input = std::fs::File::open(source)?;
+    std::io::copy(&mut input, &mut staged)?;
+    staged
+        .as_file()
+        .set_permissions(input.metadata()?.permissions())?;
     staged.as_file().sync_all()?;
     for target in alternatives(out_dir, &stem, ext) {
         match staged.persist_noclobber(&target) {

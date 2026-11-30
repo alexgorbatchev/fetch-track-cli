@@ -54,6 +54,9 @@ pub struct Resolver {
     pub tools: Tools,
     mb_last: Arc<Mutex<Option<tokio::time::Instant>>>,
 }
+/// Provider of metadata no service recognized.
+pub const FALLBACK: &str = "Raw fallback";
+
 fn text(value: &Value) -> String {
     value.as_str().unwrap_or_default().to_owned()
 }
@@ -390,12 +393,15 @@ impl Resolver {
             (None, None) => Metadata {
                 title: title.into(),
                 artist: artist.into(),
-                provider: "Raw fallback".into(),
+                provider: FALLBACK.into(),
                 ..Default::default()
             },
         };
-        self.cache
-            .put("metadata", &key, &result, Duration::from_secs(7 * 86400))?;
+        // The fallback only repeats the caller's input, and services recover.
+        if result.provider != FALLBACK {
+            self.cache
+                .put("metadata", &key, &result, Duration::from_secs(7 * 86400))?;
+        }
         Ok(result)
     }
 }
