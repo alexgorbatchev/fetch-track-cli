@@ -1,5 +1,9 @@
 use crate::{Error, Result};
 
+const DEFAULT_RELEASE_BASE_URL: &str = "https://github.com";
+const DEFAULT_RELEASE_OWNER: &str = "alexgorbatchev";
+const DEFAULT_RELEASE_REPO: &str = "fetch-track-cli";
+
 /// The CLI owns its environment policy; the dependency library owns updates.
 pub fn from_values(
     base: Option<String>,
@@ -7,7 +11,11 @@ pub fn from_values(
     repository: Option<String>,
 ) -> Result<Option<cli_deps::ReleaseChannel>> {
     match (base, owner, repository) {
-        (None, None, None) => Ok(None),
+        (None, None, None) => Ok(Some(cli_deps::ReleaseChannel::new(
+            DEFAULT_RELEASE_BASE_URL,
+            DEFAULT_RELEASE_OWNER,
+            DEFAULT_RELEASE_REPO,
+        )?)),
         (Some(base), Some(owner), Some(repository)) => {
             Ok(Some(cli_deps::ReleaseChannel::new(&base, owner, repository)?))
         }

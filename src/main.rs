@@ -20,9 +20,14 @@ async fn main() -> std::process::ExitCode {
     let token = CancellationToken::new();
     let signal = token.clone();
     let listener = tokio::spawn(async move {
-        let mut terminate =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-        tokio::select! {r=tokio::signal::ctrl_c()=>r?,_=terminate.recv()=>{}}
+        #[cfg(unix)]
+        {
+            let mut terminate =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+            tokio::select! {r=tokio::signal::ctrl_c()=>r?,_=terminate.recv()=>{}}
+        }
+        #[cfg(not(unix))]
+        tokio::signal::ctrl_c().await?;
         signal.cancel();
         std::io::Result::Ok(())
     });

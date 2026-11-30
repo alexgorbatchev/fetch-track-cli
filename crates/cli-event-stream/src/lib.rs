@@ -5,6 +5,7 @@ use tokio::{
     sync::Mutex,
 };
 pub use tokio_util::sync::CancellationToken;
+#[cfg(unix)]
 mod fd;
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -81,15 +82,33 @@ impl Reporter {
     }
     pub async fn connect(target: &Target, token: &CancellationToken) -> Result<Self> {
         let connect = async {
-            Ok(match target {
-                Target::Stdout => Self::writer(fd::writer(libc::STDOUT_FILENO)?),
-                Target::Stderr => Self::writer(fd::writer(libc::STDERR_FILENO)?),
-                Target::Unix(path) => Self::writer(tokio::net::UnixStream::connect(path).await?),
-                Target::Tcp(address) => {
-                    Self::writer(tokio::net::TcpStream::connect(address).await?)
+            match target {
+                #[cfg(unix)]
+                Target::Stdout => Ok(Self::writer(fd::writer(libc::STDOUT_FILENO)?)),
+                #[cfg(not(unix))]
+                Target::Stdout => Ok(Self::writer(tokio::io::stdout())),
+                #[cfg(unix)]
+                Target::Stderr => Ok(Self::writer(fd::writer(libc::STDERR_FILENO)?)),
+                #[cfg(not(unix))]
+                Target::Stderr => Ok(Self::writer(tokio::io::stderr())),
+                #[cfg(unix)]
+                Target::Unix(path) => {
+                    Ok(Self::writer(tokio::net::UnixStream::connect(path).await?))
                 }
-                Target::Fd(fd) => Self::writer(fd::writer(*fd)?),
-            })
+                #[cfg(not(unix))]
+                Target::Unix(_) => Err(Error::Invalid(
+                    "unix progress targets are only supported on Unix platforms".into(),
+                )),
+                Target::Tcp(address) => {
+                    Ok(Self::writer(tokio::net::TcpStream::connect(address).await?))
+                }
+                #[cfg(unix)]
+                Target::Fd(fd) => Ok(Self::writer(fd::writer(*fd)?)),
+                #[cfg(not(unix))]
+                Target::Fd(_) => Err(Error::Invalid(
+                    "file descriptor progress targets are only supported on Unix platforms".into(),
+                )),
+            }
         };
         tokio::select! {biased;_=token.cancelled()=>Err(Error::Cancelled),r=tokio::time::timeout(std::time::Duration::from_secs(10),connect)=>r.map_err(|_|Error::Invalid("progress connection timed out".into()))?}
     }

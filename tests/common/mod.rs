@@ -31,7 +31,7 @@ impl Fixture {
                     "-f",
                     "lavfi",
                     "-i",
-                    "sine=frequency=14000:sample_rate=48000:duration=8",
+                    "anoisesrc=color=pink:sample_rate=48000:duration=8",
                     "-y"
                 ])
                 .arg(&audio)
@@ -71,7 +71,8 @@ impl Fixture {
             tools,
             cache,
             resolver,
-            reporter,
+            reporter: fetch_track_cli::progress::EnvelopeReporter::new(reporter, ""),
+            js_runtime: "none".into(),
         }
     }
     pub fn cli(&self) -> std::process::Command {
@@ -97,16 +98,21 @@ fn quote(raw: &str) -> String {
 // Resolve their declared executable without invoking an installer or inheriting it
 // into the deliberately isolated fixture PATH.
 fn native_tool(name: &str) -> PathBuf {
-    let found = which::which(name).unwrap();
-    if let Ok(script) = std::fs::read_to_string(&found)
-        && let Some(path) = script.lines().find_map(|line| {
-            line.strip_prefix("TOOL_EXECUTABLE=\"")
-                .and_then(|s| s.strip_suffix('"'))
-        })
-    {
-        let path = PathBuf::from(path);
-        assert!(path.is_file(), "media shim must already be installed");
-        return path;
+    for candidate in which::which_all(name).unwrap() {
+        if let Ok(script) = std::fs::read_to_string(&candidate)
+            && let Some(raw) = script
+                .lines()
+                .find_map(|line| line.strip_prefix("TOOL_EXECUTABLE="))
+        {
+            let target = PathBuf::from(raw.trim().trim_matches('"'));
+            let same =
+                std::fs::canonicalize(&target).ok() == std::fs::canonicalize(&candidate).ok();
+            if target.is_file() && !same {
+                return target;
+            }
+            continue;
+        }
+        return candidate;
     }
-    found
+    which::which(name).unwrap()
 }

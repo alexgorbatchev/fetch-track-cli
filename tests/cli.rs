@@ -23,7 +23,10 @@ fn help_skill_version_and_offline_validation_contracts() {
             .output()
             .unwrap();
         assert!(out.status.success());
-        assert_eq!(out.stdout, b"0.1.0\n");
+        assert_eq!(
+            out.stdout,
+            format!("{}\n", env!("CARGO_PKG_VERSION")).as_bytes()
+        );
         for path in [
             vec!["--help"],
             vec!["track", "--help"],
@@ -65,11 +68,17 @@ fn help_skill_version_and_offline_validation_contracts() {
     let out = binary().env("AGENT", "1").output().unwrap();
     assert!(out.status.success());
     assert!(String::from_utf8_lossy(&out.stdout).starts_with("ALERT:"));
-    let out = binary().args(["self", "update"]).output().unwrap();
+    let out = binary()
+        .args(["self", "update"])
+        .env("FETCH_TRACK_RUST_RELEASE_BASE_URL", "https://example.org")
+        .env_remove("FETCH_TRACK_RUST_RELEASE_OWNER")
+        .env_remove("FETCH_TRACK_RUST_RELEASE_REPO")
+        .output()
+        .unwrap();
     assert_eq!(out.status.code(), Some(1));
     let err = String::from_utf8(out.stderr).unwrap();
     assert_eq!(err.lines().count(), 1);
-    assert!(err.contains("unpublished"));
+    assert!(err.contains("FETCH_TRACK_RUST_RELEASE_BASE_URL"));
 }
 
 #[test]
@@ -225,7 +234,7 @@ async fn dependency_commands_install_update_and_ensure_through_native_local_rele
             .try_get_matches_from(std::iter::once("fetch-track").chain(args.iter().copied()))
             .unwrap();
         let (_, sub) = matches.subcommand().unwrap();
-        let result = cli::execute_dependencies(&manager, sub, &token).await;
+        let result = cli::execute_dependencies(&manager, sub, false, &token).await;
         if args == ["dependencies", "check"] {
             assert!(result.is_err());
         } else {

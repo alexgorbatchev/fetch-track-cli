@@ -181,6 +181,7 @@ async fn read_pipe(
 /// `terminate` ends the group and waits for it. Dropping a group that was not
 /// terminated starts the same termination in a Tokio blocking task, which
 /// runtime shutdown waits for.
+#[cfg(unix)]
 struct ProcessGroup {
     child: Option<Child>,
     /// The output pipes stay open until the group is gone: closing them early
@@ -192,6 +193,7 @@ struct ProcessGroup {
     group: Option<libc::pid_t>,
     grace: Duration,
 }
+#[cfg(unix)]
 impl ProcessGroup {
     fn spawn(mut command: Command, grace: Duration) -> std::io::Result<Self> {
         use std::os::unix::process::CommandExt;
@@ -254,6 +256,7 @@ impl ProcessGroup {
         })
     }
 }
+#[cfg(unix)]
 impl Drop for ProcessGroup {
     fn drop(&mut self) {
         let Some(reaper) = self.start_termination() else {
@@ -274,6 +277,7 @@ impl Drop for ProcessGroup {
 ///
 /// Dropping an unfinished reaper sends SIGKILL at once and retains ownership
 /// until group exit, including when runtime shutdown discards a queued task.
+#[cfg(unix)]
 struct Reaper {
     child: Child,
     /// Nonblocking read ends of the output pipes, drained while waiting.
@@ -282,6 +286,7 @@ struct Reaper {
     grace: Duration,
     finished: bool,
 }
+#[cfg(unix)]
 impl Reaper {
     /// Waits up to `grace` for the leader and every other group member to exit,
     /// then sends SIGKILL to the group and waits for it to empty.
@@ -341,6 +346,7 @@ impl Reaper {
         });
     }
 }
+#[cfg(unix)]
 impl Drop for Reaper {
     fn drop(&mut self) {
         if !self.finished {
@@ -348,6 +354,7 @@ impl Drop for Reaper {
         }
     }
 }
+#[cfg(unix)]
 fn nonblocking(pipe: std::os::fd::OwnedFd) -> Option<std::fs::File> {
     use std::os::fd::AsRawFd;
     let fd = pipe.as_raw_fd();
@@ -360,6 +367,7 @@ fn nonblocking(pipe: std::os::fd::OwnedFd) -> Option<std::fs::File> {
     ok.then(|| pipe.into())
 }
 /// Reports whether the leader has exited (reaping it) and no group member remains.
+#[cfg(unix)]
 fn exited(child: &mut Child, group: Option<libc::pid_t>) -> bool {
     matches!(child.try_wait(), Ok(Some(_)))
         && group.is_none_or(|group| {
@@ -368,12 +376,61 @@ fn exited(child: &mut Child, group: Option<libc::pid_t>) -> bool {
                 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
         })
 }
+#[cfg(unix)]
 fn signal_group(group: Option<libc::pid_t>, signal: libc::c_int) {
     if let Some(group) = group {
         // SAFETY: kill(2) has no memory-safety preconditions; ESRCH means every
         // member already exited.
         unsafe {
             libc::kill(-group, signal);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+struct ProcessGroup {
+    child: Option<Child>,
+    stdout: Option<ChildStdout>,
+    stderr: Option<ChildStderr>,
+}
+
+#[cfg(not(unix))]
+impl ProcessGroup {
+    fn spawn(mut command: Command, _grace: Duration) -> std::io::Result<Self> {
+        let mut child = command.spawn()?;
+        Ok(Self {
+            stdout: child.stdout.take(),
+            stderr: child.stderr.take(),
+            child: Some(child),
+        })
+    }
+    fn parts(&mut self) -> (&mut Child, &mut ChildStdout, &mut ChildStderr) {
+        (
+            self.child
+                .as_mut()
+                .expect("the child is present until the group is terminated"),
+            self.stdout.as_mut().expect("piped stdout"),
+            self.stderr.as_mut().expect("piped stderr"),
+        )
+    }
+    async fn terminate(&mut self) -> std::io::Result<()> {
+        if let Some(mut child) = self.child.take()
+            && child.try_wait()?.is_none()
+        {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(unix))]
+impl Drop for ProcessGroup {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take()
+            && matches!(child.try_wait(), Ok(None))
+        {
+            let _ = child.start_kill();
         }
     }
 }

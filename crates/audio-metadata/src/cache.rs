@@ -17,6 +17,9 @@ struct Entry<T> {
     expires: u64,
     data: T,
 }
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
 impl Cache {
     pub fn new(root: PathBuf, enabled: bool) -> Self {
         Self { root, enabled }
@@ -24,7 +27,7 @@ impl Cache {
     fn path(&self, namespace: &str, key: &str) -> PathBuf {
         self.root
             .join(namespace)
-            .join(format!("{:x}.json", Sha256::digest(key.as_bytes())))
+            .join(format!("{}.json", hex(&Sha256::digest(key.as_bytes()))))
     }
     pub fn get<T: DeserializeOwned>(&self, namespace: &str, key: &str) -> Result<Option<T>> {
         if !self.enabled {
@@ -83,7 +86,7 @@ impl Cache {
             }
             digest.update(&bytes[..n]);
         }
-        Ok(format!("{:x}", digest.finalize()))
+        Ok(hex(&digest.finalize()))
     }
     /// Read bounded binary data. Corrupt, oversized and expired entries are misses.
     pub fn get_bytes(&self, namespace: &str, key: &str, limit: usize) -> Result<Option<Vec<u8>>> {

@@ -1,5 +1,43 @@
 use super::*;
+
+#[derive(Clone, Debug)]
+struct AudioStream {
+    codec: String,
+    sample_rate: u32,
+    bitrate_bps: u32,
+}
+
+fn parse_probe_i64(value: &Value) -> Option<i64> {
+    value
+        .as_i64()
+        .or_else(|| value.as_str()?.trim().parse::<i64>().ok())
+}
+
+/// The download's share of overall progress: step 3 of 5.
+const DOWNLOAD_START: f64 = 40.0;
+const DOWNLOAD_SPAN: f64 = 20.0;
+
 impl Pipeline {
+    /// yt-dlp arguments selecting the JavaScript runtime its extractors need.
+    pub(super) fn js_runtime_args(&self) -> Vec<String> {
+        let engine = match self.js_runtime.as_str() {
+            "none" => return Vec::new(),
+            "" | "auto" => {
+                let found = ["deno", "node", "bun", "quickjs"]
+                    .into_iter()
+                    .find_map(|name| Some((name, self.tools.program(name).ok()?)));
+                match found {
+                    Some((name, path)) => format!("{name}:{}", path.display()),
+                    None => return Vec::new(),
+                }
+            }
+            name => match self.tools.program(name) {
+                Ok(path) => format!("{name}:{}", path.display()),
+                Err(_) => name.to_owned(),
+            },
+        };
+        vec!["--js-runtimes".into(), engine]
+    }
     pub async fn probe(&self, path: &Path, token: &CancellationToken) -> Result<Probe> {
         let info = audio_metadata::inspect::inspect(&self.tools, path, token).await?;
         Ok(Probe {
@@ -19,6 +57,83 @@ impl Pipeline {
             codec: info.codec,
         })
     }
+    async fn probe_audio_stream(
+        &self,
+        path: &Path,
+        duration_seconds: f64,
+        token: &CancellationToken,
+    ) -> Result<AudioStream> {
+        let mut command: Vec<std::ffi::OsString> = args(&[
+            "-v",
+            "error",
+            "-select_streams",
+            "a:0",
+            "-show_entries",
+            "stream=codec_name,sample_rate,time_base,bit_rate",
+            "-of",
+            "json",
+        ])
+        .into_iter()
+        .map(Into::into)
+        .collect();
+        command.push(path.as_os_str().to_owned());
+        let bytes = self
+            .tools
+            .run(
+                "ffprobe",
+                &command,
+                1024 * 1024,
+                Duration::from_secs(60),
+                token,
+            )
+            .await?;
+        let data: Value = serde_json::from_slice(&bytes)?;
+        let first = data["streams"]
+            .as_array()
+            .and_then(|streams| streams.first())
+            .ok_or_else(|| Error::Invalid("no audio stream with a sample rate".into()))?;
+        let sample_rate = parse_probe_i64(&first["sample_rate"])
+            .filter(|&r| r > 0)
+            .ok_or_else(|| Error::Invalid("no audio stream with a sample rate".into()))?
+            as u32;
+        let codec = text(&first["codec_name"]);
+        let time_base = text(&first["time_base"]);
+        let mut bitrate_bps = parse_probe_i64(&first["bit_rate"])
+            .filter(|&b| b > 0)
+            .map_or(0, |b| b as u32);
+        if quality::has_bitrate_floor(&codec) {
+            let mut pkt_cmd: Vec<std::ffi::OsString> = args(&[
+                "-v",
+                "error",
+                "-select_streams",
+                "a:0",
+                "-show_entries",
+                "packet=size,duration",
+                "-of",
+                "compact=p=0",
+            ])
+            .into_iter()
+            .map(Into::into)
+            .collect();
+            pkt_cmd.push(path.as_os_str().to_owned());
+            let packets = self
+                .tools
+                .run(
+                    "ffprobe",
+                    &pkt_cmd,
+                    32 * 1024 * 1024,
+                    Duration::from_secs(60),
+                    token,
+                )
+                .await?;
+            bitrate_bps = quality::packet_bitrate(&packets, &time_base, duration_seconds);
+        }
+        Ok(AudioStream {
+            codec,
+            sample_rate,
+            bitrate_bps,
+        })
+    }
     pub async fn download(
         &self,
         target: &str,
@@ -28,7 +143,12 @@ impl Pipeline {
         std::fs::create_dir_all(directory)?;
         let pattern = directory.join("%(title).180B.%(ext)s").into_os_string();
         let mut last = None;
-        for extractor in [Some("youtube:player_client=mweb,web"), None] {
+        for extractor in [
+            Some("youtube:player_client=ios,android,web"),
+            Some("youtube:player_client=android_creator,web"),
+            Some("youtube:player_client=mweb,web"),
+            None,
+        ] {
             let reported = Arc::new(Mutex::new(None));
             let captured = reported.clone();
             let mut command: Vec<std::ffi::OsString> = args(&[
@@ -37,6 +157,7 @@ impl Pipeline {
                 "--no-overwrites",
                 "-f",
                 "bestaudio/best",
+                "--embed-metadata",
                 "--progress",
                 "--newline",
                 "--progress-template",
@@ -49,6 +170,7 @@ impl Pipeline {
             .map(Into::into)
             .collect();
             command.push(pattern.clone());
+            command.extend(self.js_runtime_args().into_iter().map(Into::into));
             if let Some(extractor) = extractor {
                 command.extend(["--extractor-args", extractor].map(std::ffi::OsString::from));
             }
@@ -76,9 +198,9 @@ impl Pipeline {
                                     .as_f64()
                                     .or_else(|| value["total_bytes_estimate"].as_f64());
                                 let percent = total.filter(|v| *v > 0.0).and_then(|n| {
-                                    value["downloaded_bytes"]
-                                        .as_f64()
-                                        .map(|v| (v / n * 100.0).clamp(0.0, 100.0))
+                                    value["downloaded_bytes"].as_f64().map(|v| {
+                                        DOWNLOAD_START + (v / n).clamp(0.0, 1.0) * DOWNLOAD_SPAN
+                                    })
                                 });
                                 let mut event = Event::new("progress", "download");
                                 event.percent = percent;
@@ -152,17 +274,29 @@ impl Pipeline {
         }
         Err(last.unwrap_or(Error::NoCandidate))
     }
-    pub async fn verify_file(
+    pub async fn verify_file_with_minimum(
         &self,
         path: &Path,
+        min_bandwidth_hz: u32,
         token: &CancellationToken,
     ) -> Result<Verification> {
         let metadata = self.probe(path, token).await?;
+        let stream = self
+            .probe_audio_stream(path, metadata.duration, token)
+            .await?;
+        let sample_rate = stream.sample_rate.min(quality::MAX_ANALYSIS_RATE);
+        let rate_text = sample_rate.to_string();
+        let excerpt_text = quality::EXCERPT_SECONDS.to_string();
         let mut command: Vec<std::ffi::OsString> = args(&[
+            "-hide_banner",
             "-v",
             "error",
             "-ss",
-            if metadata.duration < 35.0 { "0" } else { "30" },
+            if metadata.duration < quality::SHORT_TRACK_SECONDS {
+                "0"
+            } else {
+                "30"
+            },
             "-i",
         ])
         .into_iter()
@@ -171,17 +305,28 @@ impl Pipeline {
         command.push(path.as_os_str().to_owned());
         command.extend(
             args(&[
-                "-t", "30", "-map", "0:a:0", "-f", "f32le", "-ac", "1", "-ar", "48000", "pipe:1",
+                "-map",
+                "0:a:0",
+                "-t",
+                &excerpt_text,
+                "-f",
+                "f32le",
+                "-ac",
+                "1",
+                "-ar",
+                &rate_text,
+                "pipe:1",
             ])
             .into_iter()
             .map(std::ffi::OsString::from),
         );
+        let max_bytes = quality::EXCERPT_SECONDS * sample_rate as usize * 4 + 65536;
         let bytes = self
             .tools
             .run(
                 "ffmpeg",
                 &command,
-                30 * 48000 * 4,
+                max_bytes,
                 Duration::from_secs(30),
                 token,
             )
@@ -195,30 +340,55 @@ impl Pipeline {
             .iter()
             .map(|b| f32::from_le_bytes(*b))
             .collect();
-        let quality = quality::analyze(&samples, 48000)?;
+        let quality = quality::analyze_with_stream(
+            &samples,
+            sample_rate as usize,
+            &stream.codec,
+            stream.bitrate_bps,
+            min_bandwidth_hz,
+        )?;
         let structure = quality::structure(&metadata.title, metadata.duration);
-        let status = if quality.bandwidth_rating == "Insufficient signal" {
-            "UNKNOWN"
-        } else if structure.radio_edit || quality.low_bandwidth_warning {
-            "WARNING"
+        let mut recommendations = vec![if structure.radio_edit {
+            "RADIO EDIT: This track is a radio edit.".into()
         } else {
-            "PASS"
-        }
-        .into();
+            "MIX LENGTH: Track duration and mix structure are suitable for DJ mixing.".into()
+        }];
+        recommendations.extend(quality::quality_recommendations(&quality));
+        let status = quality::fidelity_status(structure.radio_edit, &quality);
         Ok(Verification {
             metadata,
             structure,
             quality,
             status,
+            recommendations,
         })
     }
-    pub async fn verify(&self, target: &str, token: &CancellationToken) -> Result<Verification> {
+    pub async fn verify_file(
+        &self,
+        path: &Path,
+        token: &CancellationToken,
+    ) -> Result<Verification> {
+        self.verify_file_with_minimum(path, quality::DEFAULT_MIN_BANDWIDTH_HZ, token)
+            .await
+    }
+    pub async fn verify_with_minimum(
+        &self,
+        target: &str,
+        min_bandwidth_hz: u32,
+        token: &CancellationToken,
+    ) -> Result<Verification> {
         if let Some(url) = crate::source_url(target) {
             let tmp = Temporary::new(&self.tools.cwd)?;
             let file = self.download(url.as_str(), tmp.path(), token).await?;
-            self.verify_file(&file, token).await
+            self.verify_file_with_minimum(&file, min_bandwidth_hz, token)
+                .await
         } else {
-            self.verify_file(Path::new(target), token).await
+            self.verify_file_with_minimum(Path::new(target), min_bandwidth_hz, token)
+                .await
         }
+    }
+    pub async fn verify(&self, target: &str, token: &CancellationToken) -> Result<Verification> {
+        self.verify_with_minimum(target, quality::DEFAULT_MIN_BANDWIDTH_HZ, token)
+            .await
     }
 }

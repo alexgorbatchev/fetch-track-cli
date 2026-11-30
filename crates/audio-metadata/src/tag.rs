@@ -155,7 +155,32 @@ pub fn write(
     Ok(target.to_owned())
 }
 
-/// Stage a complete tagged copy next to its destination. Source audio remains intact on failure.
+/// The destination's name, then numbered alternatives for when it is taken.
+fn alternatives<'a>(
+    out_dir: &'a Path,
+    stem: &'a str,
+    ext: &'a str,
+) -> impl Iterator<Item = PathBuf> + 'a {
+    const LIMIT: usize = 1000;
+    std::iter::once(out_dir.join(format!("{stem}.{ext}")))
+        .chain((1..LIMIT).map(move |n| out_dir.join(format!("{stem} ({n}).{ext}"))))
+}
+fn same_file(a: &Path, b: &Path) -> bool {
+    a == b
+        || matches!(
+            (std::fs::canonicalize(a), std::fs::canonicalize(b)),
+            (Ok(a), Ok(b)) if a == b
+        )
+}
+fn no_free_name(out_dir: &Path, stem: &str) -> Error {
+    Error::Invalid(format!(
+        "no free name for {stem:?} in {}",
+        out_dir.display()
+    ))
+}
+
+/// Stage a complete tagged copy next to its destination, numbering its name when
+/// another file has it. Source audio remains intact on failure.
 pub fn apply(
     source: &Path,
     metadata: &Metadata,
@@ -172,7 +197,7 @@ pub fn apply(
     } else {
         format!("{} - {}", metadata.artist, metadata.title)
     };
-    let target = out_dir.join(format!("{}.{ext}", clean_filename(&stem)));
+    let stem = clean_filename(&stem);
     let update = TagUpdate {
         title: Some(metadata.title.clone()),
         artist: Some(metadata.artist.clone()),
@@ -187,9 +212,20 @@ pub fn apply(
         )),
         artwork: art.map(<[u8]>::to_vec),
     };
-    write(source, &target, &update, token)
+    for target in alternatives(out_dir, &stem, ext) {
+        if target.exists() && !same_file(source, &target) {
+            continue;
+        }
+        match write(source, &target, &update, token) {
+            // Another process took the name after the check.
+            Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            result => return result,
+        }
+    }
+    Err(no_free_name(out_dir, &stem))
 }
 
+/// Publish a copy under its cleaned name, numbering the name when it is taken.
 pub fn clean_output(source: &Path, out_dir: &Path) -> Result<PathBuf> {
     let stem = source
         .file_stem()
@@ -199,13 +235,21 @@ pub fn clean_output(source: &Path, out_dir: &Path) -> Result<PathBuf> {
         .extension()
         .and_then(|s| s.to_str())
         .unwrap_or("audio");
-    let target = out_dir.join(format!("{}.{ext}", clean_filename(stem)));
-    if source == target {
-        return Ok(target);
+    let stem = clean_filename(stem);
+    if source == out_dir.join(format!("{stem}.{ext}")) {
+        return Ok(source.to_owned());
     }
     let mut staged = tempfile::NamedTempFile::new_in(out_dir)?;
     std::io::copy(&mut std::fs::File::open(source)?, &mut staged)?;
     staged.as_file().sync_all()?;
-    staged.persist_noclobber(&target).map_err(|e| e.error)?;
-    Ok(target)
+    for target in alternatives(out_dir, &stem, ext) {
+        match staged.persist_noclobber(&target) {
+            Ok(_) => return Ok(target),
+            Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                staged = error.file;
+            }
+            Err(error) => return Err(error.error.into()),
+        }
+    }
+    Err(no_free_name(out_dir, &stem))
 }

@@ -64,15 +64,27 @@ async fn native_opus_stream_tags_and_audio_properties_are_visible() {
     assert!(info.duration_seconds >= 1.0 && info.duration_seconds < 1.1);
     assert!(info.bit_rate_kbps > 0);
     assert!(!info.has_artwork);
-    use std::os::unix::ffi::OsStringExt;
-    let native = dir
-        .path()
-        .join(std::ffi::OsString::from_vec(b"native-\xff.opus".to_vec()));
-    std::fs::rename(&path, &native).unwrap();
-    let actual = inspect::inspect(&tools, &native, &CancellationToken::new())
-        .await
-        .unwrap();
-    assert_eq!(actual.path, native);
+    let mut check_path = path.clone();
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        let native = dir
+            .path()
+            .join(std::ffi::OsString::from_vec(b"native-\xff.opus".to_vec()));
+        match std::fs::rename(&path, &native) {
+            Ok(()) => {
+                let actual = inspect::inspect(&tools, &native, &CancellationToken::new())
+                    .await
+                    .unwrap();
+                assert_eq!(actual.path, native);
+                check_path = native;
+            }
+            Err(error) if error.raw_os_error() == Some(92) => {
+                eprintln!("skipping non-UTF-8 filename test on UTF-8-only filesystem: {error}");
+            }
+            Err(error) => panic!("unexpected non-UTF-8 rename failure: {error}"),
+        }
+    }
     assert!(
         inspect::inspect(
             &tools,
@@ -85,7 +97,7 @@ async fn native_opus_stream_tags_and_audio_properties_are_visible() {
     let token = CancellationToken::new();
     token.cancel();
     assert!(matches!(
-        inspect::inspect(&tools, &native, &token).await,
+        inspect::inspect(&tools, &check_path, &token).await,
         Err(Error::Cancelled)
     ));
 }

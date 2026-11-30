@@ -1,8 +1,7 @@
 [package]
 name = "fetch-track-cli"
-version = "0.1.0"
+version = "1.13.0"
 edition = "2024"
-rust-version = "1.89"
 license = "MIT"
 description = "Find, download, verify, and tag native audio tracks"
 
@@ -14,14 +13,14 @@ path = "src/main.rs"
 cli-event-stream = { path = "crates/cli-event-stream" }
 audio-metadata = { path = "crates/audio-metadata" }
 cli-command-kit = { git = "https://github.com/alexgorbatchev/cli-command-kit-rust.git", rev = "e0c4b362ee18003dca18530b37f2dbcb5fc0069b" }
-cli-deps = { git = "https://github.com/alexgorbatchev/deps-rust.git", rev = "06917eb064c4c02fba0d129494fc60567ffb4242" }
+cli-deps = { git = "https://github.com/alexgorbatchev/deps-rust.git", rev = "daefd71b465a73a396b8f677627e846b33e6e12e" }
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4.6", features = ["derive", "env", "string"] }
 dialoguer = "0.12"
-dirs = "6"
+dirs = "7"
 futures = "0.3"
 indicatif = "0.18"
-libc = "0.2"
+regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "form", "query", "stream"] }
 rustfft = "6.4"
 serde = { version = "1", features = ["derive"] }
@@ -30,6 +29,10 @@ tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["codec"] }
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 which = "8"

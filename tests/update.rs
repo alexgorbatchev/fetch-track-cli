@@ -16,7 +16,9 @@ fn archive() -> Vec<u8> {
 
 #[test]
 fn release_configuration_validates_complete_safe_channels() {
-    assert!(from_values(None, None, None).unwrap().is_none());
+    let default_channel = from_values(None, None, None).unwrap().unwrap();
+    assert_eq!(default_channel.owner, "alexgorbatchev");
+    assert_eq!(default_channel.repository, "fetch-track-cli");
     for (base, owner, repo) in [
         (Some("https://example.org"), None, None),
         (Some("http://example.org"), Some("owner"), Some("repo")),

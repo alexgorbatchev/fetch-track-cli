@@ -20,6 +20,7 @@ impl Event {
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
 
+#[cfg(unix)]
 #[test]
 fn inherited_fd_backpressure_cancels_without_hanging_runtime() {
     use std::os::fd::FromRawFd;
@@ -50,6 +51,7 @@ fn inherited_fd_backpressure_cancels_without_hanging_runtime() {
     }
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn fd_backpressure_child() {
     let Ok(raw) = std::env::var("FETCH_TRACK_TEST_PROGRESS_FD") else {
@@ -74,6 +76,7 @@ async fn fd_backpressure_child() {
     assert_eq!(unsafe { libc::fcntl(raw, libc::F_GETFL) }, original_flags);
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn descriptor_failure_restores_flags_and_regular_file_keeps_caller_open() {
     use std::os::fd::AsRawFd;
@@ -171,6 +174,7 @@ async fn ndjson_is_atomic_across_concurrent_emitters_and_reports_broken_streams(
         .unwrap();
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn ipc_connects_unix_tcp_and_duplicates_borrowed_fd() {
     use std::os::fd::AsRawFd;

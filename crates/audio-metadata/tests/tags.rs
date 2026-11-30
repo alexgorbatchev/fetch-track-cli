@@ -116,7 +116,17 @@ async fn tags_preserve_encoded_audio_all_native_formats_and_normalize_cover() {
         );
         assert_eq!(inspection.title, metadata.title);
         let existing = std::fs::read(&target).unwrap();
-        assert!(tag::apply(&source, &metadata, &out, None, &CancellationToken::new()).is_err());
+        let numbered =
+            tag::apply(&source, &metadata, &out, None, &CancellationToken::new()).unwrap();
+        assert_eq!(
+            numbered.file_name().unwrap().to_string_lossy(),
+            format!("Björk - Jóga (1).{ext}")
+        );
+        // A numbered file keeps its name when its own tags are updated.
+        assert_eq!(
+            tag::apply(&numbered, &metadata, &out, None, &CancellationToken::new()).unwrap(),
+            numbered
+        );
         assert_eq!(std::fs::read(&target).unwrap(), existing);
         // Updating exactly the same master is atomic and still preserves audio bytes.
         tag::apply(&target, &metadata, &out, None, &CancellationToken::new()).unwrap();
@@ -128,7 +138,7 @@ async fn tags_preserve_encoded_audio_all_native_formats_and_normalize_cover() {
 }
 
 #[test]
-fn clean_output_preserves_bytes_keeps_sources_and_rejects_collisions() {
+fn clean_output_preserves_bytes_keeps_sources_and_numbers_collisions() {
     let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/.tmp")).unwrap();
     let source = dir.path().join("Artist - Song [video-id].flac");
     std::fs::write(&source, b"encoded audio fixture").unwrap();
@@ -138,7 +148,8 @@ fn clean_output_preserves_bytes_keeps_sources_and_rejects_collisions() {
         std::fs::read(&target).unwrap(),
         std::fs::read(&source).unwrap()
     );
-    assert!(tag::clean_output(&source, dir.path()).is_err());
+    let numbered = tag::clean_output(&source, dir.path()).unwrap();
+    assert_eq!(numbered.file_name().unwrap(), "Artist - Song (1).flac");
     assert_eq!(tag::clean_output(&target, dir.path()).unwrap(), target);
     let no_extension = dir.path().join("no-extension");
     std::fs::write(&no_extension, b"unidentified source").unwrap();

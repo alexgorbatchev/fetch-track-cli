@@ -23,6 +23,8 @@ async fn query_acquisition_emits_ordered_events_and_always_final_artifact() {
         interactive: false,
         agent: true,
         verbose: false,
+        confirm_fingerprint: false,
+        ..Default::default()
     };
     let token = CancellationToken::new();
     let result = p.acquire("Artist - Song", &options, &token).await.unwrap();
@@ -60,7 +62,19 @@ async fn query_acquisition_emits_ordered_events_and_always_final_artifact() {
     );
     let complete = events.iter().find(|e| e.kind == "complete").unwrap();
     assert_eq!(complete.result.as_ref().unwrap().path, result.path);
-    assert!(events.iter().any(|e| e.percent == Some(25.0)));
+    assert_eq!(complete.percent, Some(100.0));
+    assert!(!complete.job_id.is_empty());
+    assert!(
+        events
+            .windows(2)
+            .all(|w| w[0].sequence + 1 == w[1].sequence)
+    );
+    assert!(events.iter().all(|e| e.job_id == complete.job_id));
+    assert!(
+        events
+            .iter()
+            .any(|e| e.kind == "progress" && e.phase == "download")
+    );
 }
 
 #[tokio::test]
@@ -89,6 +103,7 @@ async fn complete_pipeline_resolves_tags_and_verifies_with_local_services() {
         interactive: false,
         agent: true,
         verbose: false,
+        ..Default::default()
     };
     let result = p
         .acquire(
@@ -98,7 +113,7 @@ async fn complete_pipeline_resolves_tags_and_verifies_with_local_services() {
         )
         .await
         .unwrap();
-    assert_eq!(result.title, "Song");
+    assert_eq!(result.title, "Song (Extended Mix)");
     assert_eq!(result.artist, "Artist");
     assert_eq!(result.album, "Album");
     assert_eq!(result.release_year, "1999");
@@ -118,6 +133,7 @@ fn cli_runs_root_workflow_ndjson_stdout_dependency_checks_and_verify() {
             "output",
             "--skip-verify",
             "--skip-metadata",
+            "--confirm-fingerprint=false",
             "--progress-target",
             "stdout",
         ])
@@ -145,17 +161,23 @@ fn cli_runs_root_workflow_ndjson_stdout_dependency_checks_and_verify() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(String::from_utf8_lossy(&out.stdout).contains("ffprobe: OK"));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("ffprobe: OK (version "));
     let out = fixture
         .cli()
         .args(["track", "verify"])
         .arg(&fixture.audio)
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(2));
-    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(report["metadata"]["codec"], "flac");
-    assert_eq!(String::from_utf8_lossy(&out.stderr).lines().count(), 1);
+    assert!(out.status.success());
+    let report = String::from_utf8(out.stdout).unwrap();
+    for line in [
+        "codec: flac, bitrate unmeasured",
+        "duration: 0:08 (Short Track (<= 4.0 mins))",
+        "status: STATUS: High fidelity",
+        "rec: MIX LENGTH",
+    ] {
+        assert!(report.contains(line), "{line:?} missing from {report}");
+    }
     let out = fixture
         .cli()
         .args([
@@ -164,11 +186,17 @@ fn cli_runs_root_workflow_ndjson_stdout_dependency_checks_and_verify() {
             "output",
             "--skip-verify",
             "--skip-metadata",
+            "--confirm-fingerprint=false",
         ])
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("exists"));
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        text.contains("output: output/Artist - Song (1).flac"),
+        "{text}"
+    );
+    assert!(fixture.root().join("output/Artist - Song.flac").is_file());
     std::fs::remove_file(fixture.bin.join("yt-dlp")).unwrap();
     let out = fixture.cli().arg("Artist - Song").output().unwrap();
     assert_eq!(out.status.code(), Some(1));
@@ -257,7 +285,7 @@ async fn download_reports_exact_path_retry_boundaries_and_rejects_escaped_files(
     assert!(p.download("source", &stage, &token).await.is_err());
     assert_eq!(
         std::fs::read_to_string(attempts).unwrap().lines().count(),
-        2
+        4
     );
     std::fs::write(&script, original).unwrap();
     let cancelled = CancellationToken::new();
@@ -290,6 +318,7 @@ async fn url_probe_failure_falls_back_and_interactive_requires_actual_terminal()
         interactive: false,
         agent: false,
         verbose: true,
+        ..Default::default()
     };
     let result = p
         .acquire(
@@ -301,7 +330,7 @@ async fn url_probe_failure_falls_back_and_interactive_requires_actual_terminal()
         .unwrap();
     assert_eq!(
         result.path,
-        fetch_track_cli::display(&options.out_dir.join("Artist - Song.flac"))
+        options.out_dir.join("Artist - Song.flac").to_str().unwrap()
     );
     assert!(options.out_dir.join("Artist - Song.flac").exists());
     options.sources = vec!["youtube".into()];
@@ -331,9 +360,11 @@ async fn verification_failure_keeps_master_and_still_completes() {
         sources: vec!["youtube".into()],
         skip_verify: false,
         skip_metadata: true,
+        confirm_fingerprint: false,
         interactive: false,
         agent: true,
         verbose: true,
+        ..Default::default()
     };
     let result = p
         .acquire("Artist - Song", &options, &CancellationToken::new())
@@ -341,7 +372,7 @@ async fn verification_failure_keeps_master_and_still_completes() {
         .unwrap();
     assert_eq!(
         result.path,
-        fetch_track_cli::display(&options.out_dir.join("Artist - Song.flac"))
+        options.out_dir.join("Artist - Song.flac").to_str().unwrap()
     );
     assert!(options.out_dir.join("Artist - Song.flac").is_file());
     assert_eq!(result.bandwidth_hz, 0);
@@ -403,6 +434,7 @@ fn cli_runs_the_satisfying_global_tool_and_the_managed_one_when_global_is_too_ol
                 "Artist - Song",
                 "--skip-verify",
                 "--skip-metadata",
+                "--confirm-fingerprint=false",
                 "--no-cache",
                 "--out-dir",
                 out_dir,
@@ -452,7 +484,12 @@ fn cli_streams_progress_to_the_unix_socket_named_by_the_shortcut() {
     });
     let out = fixture
         .cli()
-        .args(["Artist - Song", "--skip-verify", "--skip-metadata"])
+        .args([
+            "Artist - Song",
+            "--skip-verify",
+            "--skip-metadata",
+            "--skip-fingerprint",
+        ])
         .args(["--progress-socket", "progress.sock"])
         .output()
         .unwrap();
@@ -468,4 +505,160 @@ fn cli_streams_progress_to_the_unix_socket_named_by_the_shortcut() {
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
     assert_eq!(events.last().unwrap().kind, "complete");
+}
+
+#[tokio::test]
+async fn direct_url_downloads_explicit_url_and_preserves_probed_artist_metadata() {
+    let fixture = Fixture::new();
+    let seen_download = fixture.root().join("downloaded-url.txt");
+    let source = fixture.audio.to_str().unwrap();
+    let script = format!(
+        "#!/bin/sh\nset -eu\nmode=download\npattern=''\nprevious=''\nlast=''\nfor argument in \"$@\"; do\n case \"$argument\" in\n --version) printf '2026.10.01\\n'; exit 0;;\n --dump-single-json) mode=probe;;\n --flat-playlist) mode=search;;\n esac\n if [ \"$previous\" = '-o' ]; then pattern=$argument; fi\n previous=$argument\n last=$argument\ndone\ncase \"$mode\" in\nprobe) printf '%s\\n' '{{\"title\":\"Silence\",\"uploader\":\"Hiroshi Yoshimura - Topic\",\"duration\":161,\"ext\":\"flac\"}}';;\nsearch) printf '%s\\n' '{{\"id\":\"WRONG\",\"title\":\"Silence (Extended Mix)\",\"duration\":420,\"webpage_url\":\"https://example.org/wrong\"}}';;\ndownload) printf '%s' \"$last\" > '{}'; directory=${{pattern%/*}}; target=\"$directory/Silence.flac\"; /bin/cp '{}' \"$target\"; printf '__FETCH_PATH__\"%s\"\\n' \"$target\";;\nesac\n",
+        seen_download.display(),
+        source
+    );
+    std::fs::write(fixture.bin.join("yt-dlp"), script).unwrap();
+    let app = Router::new()
+        .route(
+            "/shazam",
+            post(|| async {
+                Json(json!({"track":{"title":"Silence (feat. Khalid)","subtitle":"Marshmello"}}))
+            }),
+        )
+        .route(
+            "/itunes",
+            get(|| async {
+                Json(json!({"results":[{"trackName":"Silence (feat. Khalid)","artistName":"Marshmello","collectionName":"Wrong Album","releaseDate":"2017-08-11T00:00:00Z"}]}))
+            }),
+        )
+        .route(
+            "/mb",
+            get(|| async {
+                Json(json!({"recordings":[{"title":"Yoshimura","artist-credit":[{"name":"Other"}]}]}))
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/", listener.local_addr().unwrap());
+    let url = |p: &str| format!("{base}{p}").parse().unwrap();
+    let endpoints = Endpoints {
+        itunes: url("itunes"),
+        musicbrainz: url("mb"),
+        shazam: shazam_client::Endpoints {
+            recognition: Some(url("shazam")),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let p = fixture.pipeline(endpoints, Reporter::default());
+    let options = Options {
+        out_dir: fixture.root().join("output"),
+        sources: vec!["youtube".into()],
+        skip_verify: true,
+        skip_metadata: false,
+        interactive: false,
+        agent: true,
+        verbose: false,
+        ..Default::default()
+    };
+    let input_url = "https://www.youtube.com/watch?v=GdHY9zr_Nn0";
+    let result = p
+        .acquire(input_url, &options, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&seen_download).unwrap(), input_url);
+    assert_eq!(result.artist, "Hiroshi Yoshimura");
+    assert_eq!(result.title, "Silence");
+    assert!(!result.path.contains("Marshmello"));
+    server.abort();
+}
+
+#[test]
+fn cli_json_modes_list_candidates_candidate_url_verify_and_dependencies() {
+    let fixture = Fixture::new();
+    let deps_out = fixture
+        .cli()
+        .args(["--json", "dependencies"])
+        .output()
+        .unwrap();
+    assert!(
+        deps_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&deps_out.stderr)
+    );
+    let deps_json: serde_json::Value = serde_json::from_slice(&deps_out.stdout).unwrap();
+    assert_eq!(deps_json["status"], "ok");
+    assert_eq!(deps_json["dependencies"].as_array().unwrap().len(), 3);
+    assert_eq!(deps_json["dependencies"][0]["minVersion"], "2024.08.01");
+    assert_eq!(
+        deps_json["dependencies"][0]["detectedVersion"],
+        "2026.10.01"
+    );
+    assert_eq!(deps_json["dependencies"][0]["installed"], true);
+
+    let list_out = fixture
+        .cli()
+        .args(["--list-candidates", "Artist - Song"])
+        .output()
+        .unwrap();
+    assert!(
+        list_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&list_out.stderr)
+    );
+    let list_json: serde_json::Value = serde_json::from_slice(&list_out.stdout).unwrap();
+    assert_eq!(list_json["status"], "candidates");
+    assert_eq!(
+        list_json["candidates"][0]["webpage_url"],
+        "https://example.org/audio"
+    );
+    assert!(list_json["candidate_count"].as_u64().unwrap() >= 1);
+
+    let verify_out = fixture
+        .cli()
+        .args([
+            "--json",
+            "verify",
+            "--min-bandwidth-khz",
+            "19",
+            "--",
+            fixture.audio.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        verify_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&verify_out.stderr)
+    );
+    let verify_json: serde_json::Value = serde_json::from_slice(&verify_out.stdout).unwrap();
+    assert_eq!(verify_json["status"], "success");
+    assert_eq!(verify_json["verification"]["meets_minimum"], true);
+    assert_eq!(verify_json["verification"]["min_bandwidth_hz"], 19000);
+    assert_eq!(verify_json["verification"]["codec"], "flac");
+
+    let acq_out = fixture
+        .cli()
+        .args([
+            "--json",
+            "--out-dir",
+            "output",
+            "--skip-metadata",
+            "--skip-fingerprint",
+            "--job-id",
+            "job-42",
+            "--candidate-url",
+            "https://example.org/audio",
+            "Artist - Song",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        acq_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&acq_out.stderr)
+    );
+    let acq_json: serde_json::Value = serde_json::from_slice(&acq_out.stdout).unwrap();
+    assert_eq!(acq_json["status"], "success");
+    assert_eq!(acq_json["verification"]["meets_minimum"], true);
 }

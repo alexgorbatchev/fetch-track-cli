@@ -2,7 +2,7 @@ mod acoustic;
 use crate::{
     CancellationToken, Error, Result,
     cache::Cache,
-    identity::normalize,
+    identity::{artists_related, clean_artist, normalize},
     process::{Tools, args},
 };
 use chrono::{DateTime, Utc};
@@ -77,7 +77,21 @@ fn date(raw: &str) -> String {
 fn identity(actual: &str, expected: &str) -> bool {
     let a = normalize(actual);
     let e = normalize(expected);
-    !a.is_empty() && !e.is_empty() && (a == e || a.contains(&e) || e.contains(&a))
+    if a.is_empty() || e.is_empty() {
+        return false;
+    }
+    if a == e || a.contains(&e) {
+        return true;
+    }
+    e.contains(&a) && a.chars().count() * 5 >= e.chars().count() * 3
+}
+fn artist_matches(actual: &str, expected: &str) -> bool {
+    let e = normalize(clean_artist(expected));
+    if e.is_empty() {
+        return true;
+    }
+    let a = normalize(clean_artist(actual));
+    !a.is_empty() && a == e
 }
 impl Resolver {
     pub fn new(tools: Tools, cache: Cache, endpoints: Endpoints, user_agent: &str) -> Result<Self> {
@@ -178,8 +192,7 @@ impl Resolver {
             .iter()
             .find(|v| {
                 identity(&text(&v["trackName"]), title)
-                    && (artist.is_empty()
-                        || normalize(&text(&v["artistName"])) == normalize(artist))
+                    && artist_matches(&text(&v["artistName"]), artist)
             })
             .ok_or_else(|| Error::Metadata("no matching iTunes recording".into()))?;
         Ok(Metadata {
@@ -253,10 +266,10 @@ impl Resolver {
             .iter()
             .find(|v| {
                 identity(&text(&v["title"]), title)
-                    && (artist.is_empty()
+                    && (clean_artist(artist).is_empty()
                         || values(&v["artist-credit"])
                             .iter()
-                            .any(|a| normalize(&text(&a["name"])) == normalize(artist)))
+                            .any(|a| artist_matches(&text(&a["name"]), artist)))
             })
             .ok_or_else(|| Error::Metadata("no matching MusicBrainz recording".into()))?;
         let release = &rec["releases"][0];
@@ -276,6 +289,38 @@ impl Resolver {
             ..Default::default()
         })
     }
+    /// Recognizes the recording from its audio with Shazam, then AcoustID,
+    /// returning the first result `accept` takes. Unavailable services and
+    /// unrecognized audio are `None`.
+    pub async fn identify(
+        &self,
+        path: &Path,
+        token: &CancellationToken,
+        accept: impl Fn(&Metadata) -> bool,
+    ) -> Result<Option<Metadata>> {
+        crate::check_cancel(token)?;
+        let key = Cache::file_key(path)?;
+        let recognized = match self.cache.get("shazam", &key)? {
+            Some(cached) => Ok(cached),
+            None => self.shazam(path, token).await,
+        };
+        match recognized {
+            Ok(found) => {
+                self.cache
+                    .put("shazam", &key, &found, Duration::from_secs(30 * 86400))?;
+                if accept(&found) {
+                    return Ok(Some(found));
+                }
+            }
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Err(_) => {}
+        }
+        match self.acoustid(path, token).await {
+            Ok(found) if accept(&found) => Ok(Some(found)),
+            Err(Error::Cancelled) => Err(Error::Cancelled),
+            Ok(_) | Err(_) => Ok(None),
+        }
+    }
     pub async fn resolve(
         &self,
         path: &Path,
@@ -289,19 +334,9 @@ impl Resolver {
         if let Some(value) = self.cache.get("metadata", &key)? {
             return Ok(value);
         }
-        let mut acoustic = None;
-        match self.shazam(path, token).await {
-            Ok(v) => acoustic = Some(v),
-            Err(Error::Cancelled) => return Err(Error::Cancelled),
-            Err(_) => {}
-        }
-        if acoustic.is_none() {
-            match self.acoustid(path, token).await {
-                Ok(v) => acoustic = Some(v),
-                Err(Error::Cancelled) => return Err(Error::Cancelled),
-                Err(_) => {}
-            }
-        }
+        let acoustic = self
+            .identify(path, token, |found| artists_related(&found.artist, artist))
+            .await?;
         let (search, expected_artist, expected_title) = if let Some(ref v) = acoustic {
             (
                 format!("{} {}", v.artist, v.title),
