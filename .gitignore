@@ -1,34 +1,10 @@
-# Binaries
-bin/
-/fetch-track
-fetch-track-cli
-*.exe
-*.exe~
-*.dll
-*.so
-*.dylib
-
-# Directories and symlinks
-.tmp/
-tracks/
-.codegraph
-.codegraph/
-.cache/
-.pi-subagents/
-dist/
-build/
-
-# Test binaries and coverage profiles
-*.test
-*.out
-*.prof
-
-# OS / Editor files
-.DS_Store
-.idea/
-.vscode/
-*.swp
-*.swo
-
-# Worktrees
-.workspaces/
+/target/
+/bin/
+/.tmp/
+/.cache/
+/.state/
+/.workspaces/
+/.codegraph/
+/.pi-subagents/
+*.sqlite-wal
+*.sqlite-shm

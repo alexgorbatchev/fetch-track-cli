@@ -1,60 +1,63 @@
-set dotenv-load := false
-set positional-arguments
+mod audio_metadata 'crates/audio-metadata/justfile'
+mod cli_event_stream 'crates/cli-event-stream/justfile'
 
-# Default recipe: list available recipes
 default:
     @just --list
 
-# Run CLI in human mode (default)
-run *args:
-    go run ./cmd/fetch-track "$@"
-
-# Run CLI in agent-facing token-conservative mode
-run-ai *args:
-    AGENT=1 go run ./cmd/fetch-track "$@"
-
-# Run stand-alone DJ audio quality verification
-verify *args:
-    go run ./cmd/fetch-track track verify "$@"
-
-# Run all unit tests
-test:
-    go test -v ./...
-
-# Lint and static check
-lint:
-    go vet ./...
-
-# Static code analysis (alias for lint)
-vet:
-    go vet ./...
-
-# Run static checks and test suite in sequence
-check:
-    go vet ./...
-    go test ./...
-
-# Format Go code
-fmt:
-    go fmt ./...
-
-# Build the fetch-track binary in bin/
-build:
-    mkdir -p bin
-    go build -o bin/fetch-track ./cmd/fetch-track
-
-# Install fetch-track binary to GOPATH bin directory
-install:
-    go install ./cmd/fetch-track
-
-# Clean up build binaries and temporary files
-clean:
-    rm -rf bin fetch-track coverage.out .tmp
-
-# Run out-of-band socket progress demo
-demo-progress *args:
-    ./scripts/demo-progress-socket.sh "$@"
-
-# Download project dependencies for local development
+# Prepare development dependencies
 setup:
-    go mod download
+    rustup component add clippy rustfmt llvm-tools-preview
+    command -v cargo-llvm-cov >/dev/null || cargo install --locked cargo-llvm-cov
+    cargo fetch --locked
+
+[private]
+_fmt:
+    cargo fmt --package fetch-track-cli
+
+[private]
+_test:
+    mkdir -p .tmp
+    cargo test --package fetch-track-cli --all-targets
+
+[private]
+_fmt-check:
+    cargo fmt --package fetch-track-cli -- --check
+
+[private]
+_lint:
+    cargo clippy --package fetch-track-cli --all-targets -- -D warnings
+
+coverage:
+    mkdir -p .tmp
+    cargo llvm-cov --package fetch-track-cli --exclude-from-report audio-metadata --exclude-from-report cli-event-stream --all-targets --fail-under-lines 90
+
+check: _fmt-check _lint _test coverage
+    just audio_metadata check
+    just cli_event_stream check
+
+build:
+    cargo build --package fetch-track-cli --release --bin fetch-track
+    mkdir -p bin
+    cp target/release/fetch-track bin/fetch-track
+
+run *args:
+    cargo run --package fetch-track-cli --bin fetch-track -- {{ args }}
+
+run-ai *args:
+    AGENT=1 cargo run --package fetch-track-cli --bin fetch-track -- {{ args }}
+
+test: _test
+    just audio_metadata test
+    just cli_event_stream test
+
+lint: _lint
+    just audio_metadata lint
+    just cli_event_stream lint
+
+fmt: _fmt
+    just audio_metadata fmt
+    just cli_event_stream fmt
+
+fmt-check: _fmt-check
+    just audio_metadata fmt-check
+    just cli_event_stream fmt-check
