@@ -374,8 +374,8 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
 name = "cli-command-kit"
-version = "0.3.0"
-source = "git+https://github.com/alexgorbatchev/cli-command-kit-rust.git?rev=e0c4b362ee18003dca18530b37f2dbcb5fc0069b#e0c4b362ee18003dca18530b37f2dbcb5fc0069b"
+version = "0.4.0"
+source = "git+https://github.com/alexgorbatchev/cli-command-kit-rust.git?rev=8f4941c04d0b34f94c000dad61c11c307380ea93#8f4941c04d0b34f94c000dad61c11c307380ea93"
 dependencies = [
  "clap",
  "clap_complete",

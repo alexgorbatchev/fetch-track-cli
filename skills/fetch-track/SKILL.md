@@ -7,33 +7,34 @@ description: >-
 author: Alex Gorbatchev
 metadata:
   created_on: 2026-10-14 08:25
-  last_modified: 2026-11-30 11:30
+  last_modified: 2026-12-16 05:38
   status: current
 ---
 
 # fetch-track
 
-Use `AGENT=1` for agent commands (or `--json` for structured JSON envelopes). Read [commands](references/commands.md) for the complete command and flag interface, [progress](references/progress.md) for NDJSON transports and events, and [setup](references/setup.md) before installing tools or updating the executable.
+Use `AGENT=1` for agent output, or `--json` for one JSON object. Read [commands](references/commands.md) for commands and flags, [progress](references/progress.md) for NDJSON events, and [setup](references/setup.md) before installing tools or updating the executable.
 
 ## Workflow
 
-1. Check tools with `AGENT=1 fetch-track dependencies check` (or `fetch-track --json dependencies`).
+1. Check tools with `AGENT=1 fetch-track dependencies check`.
 2. Acquire with `AGENT=1 fetch-track 'Artist - Title' --out-dir ./music` or a quoted direct URL.
-3. Inspect a local file or URL with `AGENT=1 fetch-track track verify ./music/file.flac` (or `--json verify --min-bandwidth-khz 19 -- ./music/file.flac`).
-4. For batch orchestration, pass `--progress-target` (and optional `--job-id`) and consume the complete event's `result.path` and `result.meets_minimum`.
+3. Inspect a file or URL with `AGENT=1 fetch-track track verify ./music/file.flac`, or `fetch-track --json verify --min-bandwidth-khz 19 -- ./music/file.flac`.
+4. In batch orchestration, pass `--progress-target` (and optionally `--job-id`) and read the complete event's `result.path` and `result.meets_minimum`.
 
-Default output is `.`. Existing files are never overwritten: a taken name is numbered. The downloaded master remains if tagging fails; otherwise one tagged file is written. Audio stays in its original codec and may be remuxed into a suitable native container. Direct URLs download the requested URL; search results do not replace it. For queries, `--confirm-fingerprint` (default true) rejects downloads recognized as another recording and tries the next candidate.
+Existing files are never overwritten; a taken name is numbered. If tagging fails the downloaded master remains; otherwise one tagged file is written. Audio keeps its original codec and may be remuxed into a native container. Recognition sends audio fingerprints to Shazam and AcoustID and queries to iTunes and MusicBrainz. Caches live in the platform cache directory under `fetch-track` (search 12 hours, URL metadata 24 hours, recording metadata seven days).
 
-Recognition contacts Shazam and AcoustID with audio-derived signatures or fingerprints, and iTunes and MusicBrainz with queries. Cache location is the platform cache directory plus `fetch-track`. `--no-cache` bypasses reading and writing. Search TTL is 12 hours, URL metadata 24 hours, recording metadata seven days.
-
-Verification decodes up to 60 seconds of PCM at the source sample rate (at most 48 kHz), measures the high-frequency spectral cliff in 100 Hz steps (using an 8192-point 4-term Blackman-Harris Welch spectrum), checks codec average bitrate floors (Opus requires at least 145 kbps measured packet average at minimums of 19 kHz and above), and reports `meets_minimum` and `low_quality_reasons`. Dynamics and bass levels cover the first 30 seconds. Structure classifications use title and duration heuristics.
+Verification analyzes up to the first 60 seconds, measures the high-frequency cutoff in 100 Hz steps, applies codec bitrate floors (Opus needs a 145 kbps measured average at minimums of 19 kHz and above), and reports `meets_minimum` and `low_quality_reasons`.
 
 ## Results and exits
 
-Acquisition prints `key: value` lines in agent mode, ending with `output: <path>`, or one JSON object when `--json` or `--list-candidates` is passed. JSON `status` is `success`, `candidates` or `error`; read the quality verdict from `verification.meets_minimum`. JSON failures also exit nonzero. A stdout progress target produces only NDJSON on acquisition stdout. Verification prints `key: value` lines in agent mode and JSON with `--json`. Warnings, verbose diagnostics and runtime errors use stderr. Text output displays home paths with `~/`; JSON results and progress events carry paths that can be opened as they are.
+Acquisition prints `key: value` lines in agent mode ending with `output: <path>`, or one JSON object with `--json` or `--list-candidates`. JSON `status` is `success`, `candidates`, or `error`; the quality verdict is `verification.meets_minimum`. A stdout progress target makes acquisition stdout pure NDJSON. Warnings, diagnostics, and errors go to stderr. Text output shows home paths as `~/`; JSON results and progress events carry openable paths.
 
-Exit 0 means success, 1 a runtime failure, 2 argument validation or a title that names a radio edit in human-mode `track verify`, and 130 cancellation. Optional verification or metadata failures during acquisition are warnings; the complete event still contains the retained output path. Ctrl-C and SIGTERM cancel work. Cancelled and timed-out tools receive SIGTERM to their process group and SIGKILL only if still running five seconds later. Allow cleanup to continue until the tool and its process group have exited; operating-system delays after SIGKILL can extend shutdown beyond the grace period.
+Exit 0 success; 1 runtime failure, including JSON failures; 2 argument validation, or a title naming a radio edit in human-mode `track verify`; 130 cancelled. Failed optional verification or metadata during acquisition are warnings, and the output path is still reported. On Ctrl-C or SIGTERM, child tools get SIGTERM to their process group and SIGKILL five seconds later; let shutdown finish rather than killing fetch-track.
 
 ## Contributing fixes
 
-When `fetch-track` hits a verified bug or diverges from this skill, automatically file a PR (or an issue if unfixable) on `https://github.com/alexgorbatchev/fetch-track-cli` after checking for duplicates, redacting caller data and secrets, then continue the user's task.
+When you verify a bug in this tool or a mismatch between this skill and the tool, fix it in
+<https://github.com/alexgorbatchev/fetch-track-cli> with a regression test that fails without the fix, and open a
+pull request. Use a minimal sanitized reproduction; keep raw logs, transcripts, credentials, private
+endpoints and caller data out of the pull request.
