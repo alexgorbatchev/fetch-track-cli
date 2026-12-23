@@ -54,6 +54,14 @@ pub struct Resolver {
     pub tools: Tools,
     mb_last: Arc<Mutex<Option<tokio::time::Instant>>>,
 }
+/// What the recognition services said about one recording.
+#[derive(Clone, Debug, Default)]
+pub struct Recognition {
+    pub metadata: Option<Metadata>,
+    /// A service could not answer, so missing metadata does not mean that the
+    /// recording is unknown.
+    pub incomplete: bool,
+}
 /// Provider of metadata no service recognized.
 pub const FALLBACK: &str = "Raw fallback";
 
@@ -114,8 +122,19 @@ impl Resolver {
         request: reqwest::RequestBuilder,
         token: &CancellationToken,
     ) -> Result<Value> {
+        let (status, bytes) = self.response(request, token).await?;
+        status?;
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+    /// The bounded body, with the HTTP failure its status stands for.
+    async fn response(
+        &self,
+        request: reqwest::RequestBuilder,
+        token: &CancellationToken,
+    ) -> Result<(reqwest::Result<()>, Vec<u8>)> {
         let work = async {
-            let response = request.send().await?.error_for_status()?;
+            let response = request.send().await?;
+            let status = response.error_for_status_ref().map(|_| ());
             use futures::StreamExt;
             let mut stream = response.bytes_stream();
             let mut bytes = Vec::new();
@@ -126,7 +145,7 @@ impl Resolver {
                 }
                 bytes.extend_from_slice(&chunk);
             }
-            Ok(serde_json::from_slice(&bytes)?)
+            Ok((status, bytes))
         };
         tokio::select! {biased;_=token.cancelled()=>Err(Error::Cancelled),r=work=>r}
     }
@@ -197,7 +216,7 @@ impl Resolver {
                 identity(&text(&v["trackName"]), title)
                     && artist_matches(&text(&v["artistName"]), artist)
             })
-            .ok_or_else(|| Error::Metadata("no matching iTunes recording".into()))?;
+            .ok_or_else(|| Error::NoMatch("no matching iTunes recording".into()))?;
         Ok(Metadata {
             title: text(&track["trackName"]),
             artist: text(&track["artistName"]),
@@ -274,7 +293,7 @@ impl Resolver {
                             .iter()
                             .any(|a| artist_matches(&text(&a["name"]), artist)))
             })
-            .ok_or_else(|| Error::Metadata("no matching MusicBrainz recording".into()))?;
+            .ok_or_else(|| Error::NoMatch("no matching MusicBrainz recording".into()))?;
         let release = &rec["releases"][0];
         let cover_url = self
             .optional_cover("release", &text(&release["id"]), token)
@@ -293,15 +312,16 @@ impl Resolver {
         })
     }
     /// Recognizes the recording from its audio with Shazam, then AcoustID,
-    /// returning the first result `accept` takes. Unavailable services and
-    /// unrecognized audio are `None`.
+    /// returning the first result `accept` takes. A service that could not
+    /// answer makes the recognition incomplete instead of failing it.
     pub async fn identify(
         &self,
         path: &Path,
         token: &CancellationToken,
         accept: impl Fn(&Metadata) -> bool,
-    ) -> Result<Option<Metadata>> {
+    ) -> Result<Recognition> {
         crate::check_cancel(token)?;
+        let mut incomplete = false;
         let key = Cache::file_key(path)?;
         let recognized = match self.cache.get("shazam", &key)? {
             Some(cached) => Ok(cached),
@@ -312,17 +332,27 @@ impl Resolver {
                 self.cache
                     .put("shazam", &key, &found, Duration::from_secs(30 * 86400))?;
                 if accept(&found) {
-                    return Ok(Some(found));
+                    return Ok(Recognition {
+                        metadata: Some(found),
+                        incomplete,
+                    });
                 }
             }
             Err(Error::Cancelled) => return Err(Error::Cancelled),
-            Err(_) => {}
+            Err(error) => incomplete |= error.is_unanswered(),
         }
-        match self.acoustid(path, token).await {
-            Ok(found) if accept(&found) => Ok(Some(found)),
-            Err(Error::Cancelled) => Err(Error::Cancelled),
-            Ok(_) | Err(_) => Ok(None),
-        }
+        let metadata = match self.acoustid(path, token).await {
+            Ok(found) => Some(found).filter(accept),
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Err(error) => {
+                incomplete |= error.is_unanswered();
+                None
+            }
+        };
+        Ok(Recognition {
+            metadata,
+            incomplete,
+        })
     }
     pub async fn resolve(
         &self,
@@ -339,7 +369,8 @@ impl Resolver {
         }
         let acoustic = self
             .identify(path, token, |found| artists_related(&found.artist, artist))
-            .await?;
+            .await?
+            .metadata;
         let (search, expected_artist, expected_title) = if let Some(ref v) = acoustic {
             (
                 format!("{} {}", v.artist, v.title),

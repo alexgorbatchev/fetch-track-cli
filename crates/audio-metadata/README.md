@@ -63,6 +63,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | `inspect::inspect(&Tools, &Path, &CancellationToken)` | Returns native audio properties, common fields, all merged tags and artwork dimensions. |
 | `metadata::Resolver::new(tools, cache, endpoints, user_agent)` | Creates an HTTP provider client with explicit configuration. |
 | `Resolver::resolve(path, query, artist, title, token)` | Resolves recording identity and enriches metadata. |
+| `Resolver::identify(path, token, accept)` | Recognizes the audio with Shazam, then AcoustID, and reports whether a service could not answer. |
 | `Resolver::{shazam,acoustid,itunes,musicbrainz}` | Calls a selected recognition or search provider directly. |
 | `Resolver::artwork(url, token)` | Returns bounded downloaded or cached bytes. |
 | `tag::write(source, target, &TagUpdate, token)` | Applies a partial update and returns the committed destination. |
@@ -71,7 +72,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | `process::Tools::{run,lines}` | Executes bounded, cancellable processes with native arguments, ending each with its process group. |
 | `cache::Cache` | Provides atomic JSON and bounded binary entries with explicit lifetimes. |
 | `identity::normalize` | Normalizes Unicode identity strings for matching. |
-| `Error` | Distinguishes cancellation, invalid inputs, process, metadata, I/O, JSON and HTTP failures. |
+| `Error` | Distinguishes cancellation, invalid inputs, unknown recordings, refused applications, process, metadata, I/O, JSON and HTTP failures. |
 
 # License
 

@@ -446,6 +446,7 @@ impl Pipeline {
     ) -> Result<Option<String>> {
         let found = self.resolver.identify(path, token, |_| true).await?;
         Ok(found
+            .metadata
             .filter(|m| {
                 !artists_related(&m.artist, &wanted.artist)
                     || !titles_related(&m.title, &wanted.title)

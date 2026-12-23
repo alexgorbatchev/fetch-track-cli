@@ -139,6 +139,7 @@ async fn musicbrainz_respects_rate_limit_and_front_approved_release_cover() {
     let app=Router::new().route("/mb",get(move||{seen.lock().unwrap().push(tokio::time::Instant::now());async{Json(json!({"recordings":[{"title":"Wrong"},{"title":"Song","artist-credit":[{"name":"Artist","joinphrase":" & "},{"name":"Guest"}],"releases":[{"id":"release-id","title":"Album","date":"1998-06"}]}]}))}})).route("/covers/release/release-id",get(||async{Json(json!({"images":[{"front":false,"image":"back"},{"front":true,"approved":false,"image":"unapproved"},{"front":true,"approved":true,"image":"front"}]}))}));
     let (r, server) = setup(temp.path(), app).await;
     let token = CancellationToken::new();
+    let started = tokio::time::Instant::now();
     let first = r
         .musicbrainz("Song Artist", "Artist", "Song", &token)
         .await
@@ -150,7 +151,9 @@ async fn musicbrainz_respects_rate_limit_and_front_approved_release_cover() {
         .await
         .unwrap();
     let times = requests.lock().unwrap().clone();
-    assert!(times[1].duration_since(times[0]) >= Duration::from_millis(990));
+    // The limit spaces when requests leave. A slow first arrival would shrink
+    // the gap between arrivals, so measure from before the first request.
+    assert!(times[1].duration_since(started) >= Duration::from_secs(1));
     assert!(r.musicbrainz("x", "Artist", "Other", &token).await.is_err());
     let cancelled = CancellationToken::new();
     cancelled.cancel();
@@ -242,6 +245,71 @@ async fn all_remote_failures_fall_back_without_fabricated_year_or_provider() {
     assert!(result.release_date.is_empty());
     assert_eq!(result.artist, "Artist");
     server.abort();
+}
+
+#[tokio::test]
+async fn recognition_tells_unknown_audio_from_services_that_cannot_answer() {
+    let unknown = json!({"matches":[]});
+    let empty = json!({"status":"ok","results":[]});
+    let rejected = |code: u64| json!({"status":"error","error":{"code":code,"message":"rejected"}});
+    for (name, shazam, acoustid, incomplete) in [
+        (
+            "unknown",
+            (StatusCode::OK, unknown.clone()),
+            (StatusCode::OK, empty.clone()),
+            false,
+        ),
+        (
+            "Shazam down",
+            (StatusCode::SERVICE_UNAVAILABLE, json!({})),
+            (StatusCode::OK, empty),
+            true,
+        ),
+        (
+            "AcoustID down",
+            (StatusCode::OK, unknown.clone()),
+            (StatusCode::SERVICE_UNAVAILABLE, json!(null)),
+            true,
+        ),
+        (
+            "nothing to fingerprint",
+            (StatusCode::OK, unknown.clone()),
+            (StatusCode::BAD_REQUEST, rejected(3)),
+            false,
+        ),
+        (
+            "application refused",
+            (StatusCode::OK, unknown.clone()),
+            (StatusCode::BAD_REQUEST, rejected(4)),
+            false,
+        ),
+        (
+            "rate limited",
+            (StatusCode::OK, unknown),
+            (StatusCode::BAD_REQUEST, rejected(14)),
+            true,
+        ),
+    ] {
+        let temp = temp();
+        let file = audio(temp.path());
+        let app = Router::new()
+            .route(
+                "/shazam",
+                post(move || async move { (shazam.0, Json(shazam.1)) }),
+            )
+            .route(
+                "/acoustid",
+                post(move || async move { (acoustid.0, Json(acoustid.1)) }),
+            );
+        let (r, server) = setup(temp.path(), app).await;
+        let recognition = r
+            .identify(&file, &CancellationToken::new(), |_| true)
+            .await
+            .unwrap();
+        assert!(recognition.metadata.is_none(), "{name}");
+        assert_eq!(recognition.incomplete, incomplete, "{name}");
+        server.abort();
+    }
 }
 
 #[tokio::test]

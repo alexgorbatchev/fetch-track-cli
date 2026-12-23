@@ -1,4 +1,9 @@
 use super::*;
+
+// AcoustID's documented error codes.
+const INVALID_FINGERPRINT: u64 = 3;
+const INVALID_API_KEY: u64 = 4;
+
 impl Resolver {
     pub async fn acoustid(&self, path: &Path, token: &CancellationToken) -> Result<Metadata> {
         let mut command: Vec<std::ffi::OsString> = args(&["-v", "error", "-i"])
@@ -49,8 +54,8 @@ impl Resolver {
         if let Some(cached) = self.cache.get("acoustid", &cache_key)? {
             return Ok(cached);
         }
-        let data = self
-            .request(
+        let (status, body) = self
+            .response(
                 self.http.post(self.endpoints.acoustid.clone()).form(&[
                     ("client", "HSqh_oejCAM".to_owned()),
                     ("duration", duration),
@@ -60,9 +65,23 @@ impl Resolver {
                 token,
             )
             .await?;
+        // AcoustID explains a rejection in the body of its HTTP error.
+        let data: Value = match serde_json::from_slice(&body) {
+            Ok(data) => data,
+            Err(error) => {
+                status?;
+                return Err(error.into());
+            }
+        };
         if data["status"] != "ok" {
-            return Err(Error::Metadata("AcoustID lookup rejected".into()));
+            let message = format!("AcoustID: {}", text(&data["error"]["message"]));
+            return Err(match data["error"]["code"].as_u64() {
+                Some(INVALID_FINGERPRINT) => Error::NoMatch(message),
+                Some(INVALID_API_KEY) => Error::Refused(message),
+                _ => Error::Metadata(message),
+            });
         }
+        status?;
         let best = values(&data["results"])
             .iter()
             .filter(|v| {
@@ -77,7 +96,7 @@ impl Resolver {
                     .partial_cmp(&b["score"].as_f64())
                     .unwrap_or(std::cmp::Ordering::Equal)
             })
-            .ok_or_else(|| Error::Metadata("no confident AcoustID recording".into()))?;
+            .ok_or_else(|| Error::NoMatch("no confident AcoustID recording".into()))?;
         let rec = values(&best["recordings"])
             .iter()
             .find(|r| !text(&r["title"]).is_empty())
@@ -150,7 +169,7 @@ impl Resolver {
         let track = recognition
             .track
             .filter(|t| !t.title.is_empty() && !t.subtitle.is_empty())
-            .ok_or_else(|| Error::Metadata("no Shazam recording".into()))?;
+            .ok_or_else(|| Error::NoMatch("no Shazam recording".into()))?;
         let mut result = Metadata {
             title: track.title,
             artist: track.subtitle,

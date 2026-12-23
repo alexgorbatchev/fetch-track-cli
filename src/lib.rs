@@ -78,7 +78,9 @@ impl From<audio_metadata::Error> for Error {
         match error {
             audio_metadata::Error::Invalid(v) => Self::Invalid(v),
             audio_metadata::Error::Process(v) => Self::Process(v),
-            audio_metadata::Error::Metadata(v) => Self::Metadata(v),
+            audio_metadata::Error::Metadata(v)
+            | audio_metadata::Error::NoMatch(v)
+            | audio_metadata::Error::Refused(v) => Self::Metadata(v),
             audio_metadata::Error::Io(v) => Self::Io(v),
             audio_metadata::Error::Json(v) => Self::Json(v),
             audio_metadata::Error::Http(v) => Self::Http(v),
