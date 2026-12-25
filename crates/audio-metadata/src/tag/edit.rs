@@ -268,8 +268,14 @@ fn edit_vorbis(
             "COMMENT" => "DESCRIPTION",
             _ => key,
         };
-        for name in [key, twin] {
-            tag.remove(name).for_each(drop);
+        // Lofty's native removal matches exact casing; Vorbis field names do not.
+        let stored_keys: Vec<_> = tag
+            .items()
+            .filter(|(name, _)| name.eq_ignore_ascii_case(key) || name.eq_ignore_ascii_case(twin))
+            .map(|(name, _)| name.to_owned())
+            .collect();
+        for name in stored_keys {
+            tag.remove(&name).for_each(drop);
         }
         if !value.is_empty() {
             tag.push(key.into(), value.into());

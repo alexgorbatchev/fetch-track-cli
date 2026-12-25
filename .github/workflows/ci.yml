@@ -20,8 +20,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      YTDLP_VERSION: 2026.10.26
-      YTDLP_SHA256: f34053415136e55073dd64ba5326d161ecc23ce0e98c081d8752867b37809450
+      YTDLP_VERSION: 2026.12.12
+      YTDLP_SHA256: 37490532c844b62736f0625b355ef7af7f9006ffc7a7fcb51a4a0edd07294367
     steps:
       - uses: actions/checkout@v7
 
@@ -40,11 +40,11 @@ jobs:
       - name: Restore prebuilt FFmpeg and ffprobe
         uses: AnimMouse/setup-ffmpeg@178e0b4a408f06ce40d896c3cd79f50fa6f8b0c3 # v1
         with:
-          version: '8.1'
+          version: '9.1'
 
       - name: Restore unpacked yt-dlp
         id: yt-dlp
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ${{ runner.tool_cache }}/yt-dlp/${{ env.YTDLP_VERSION }}
           key: yt-dlp-${{ runner.os }}-${{ runner.arch }}-${{ env.YTDLP_VERSION }}-${{ env.YTDLP_SHA256 }}
@@ -71,7 +71,7 @@ jobs:
 
       - name: Save prepared yt-dlp
         if: steps.yt-dlp.outputs.cache-hit != 'true'
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ${{ runner.tool_cache }}/yt-dlp/${{ env.YTDLP_VERSION }}
           key: ${{ steps.yt-dlp.outputs.cache-primary-key }}

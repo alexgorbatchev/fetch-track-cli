@@ -6,13 +6,13 @@ license = "MIT"
 description = "Audio recognition, metadata providers and atomic native tag editing"
 
 [dependencies]
-audio-chromaprint = { git = "https://github.com/alexgorbatchev/chromaprint-rust.git", rev = "3a4dc41e907b031ff6932ad322756a2623470fbf" }
-cli-deps = { git = "https://github.com/alexgorbatchev/deps-rust.git", rev = "daefd71b465a73a396b8f677627e846b33e6e12e" }
-shazam-client = { git = "https://github.com/alexgorbatchev/shazam-rust.git", rev = "045a7341bdc14613848e616feb3d5f7bc38e5bab" }
+audio-chromaprint = { git = "https://github.com/alexgorbatchev/chromaprint-rust.git", rev = "1b9b92610ca93bdf43d38a8fa39699188c073194" }
+cli-deps = { git = "https://github.com/alexgorbatchev/deps-rust.git", rev = "98279cbe50fd10c103511dfea09ea5d5676774bb" }
+shazam-client = { git = "https://github.com/alexgorbatchev/shazam-rust.git", rev = "5135891ba653189ae9973126ef280e304508ef5c" }
 chrono = { version = "0.4", features = ["serde"] }
 futures = "0.3"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
-lofty = "0.25"
+lofty = "0.26"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "form", "query", "stream"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
