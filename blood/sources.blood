@@ -188,6 +188,7 @@ priv struct CachedSearch {
     candidates: Vec<Candidate>
 }
 
+priv const SEARCH_CACHE_NAMESPACE: str = "ranked_search_inputs_v2"
 priv const SEARCH_CACHE_TTL_SECONDS: i64 = 43_200
 
 priv fn search_source(program: str, args: Vec<str>, source: str, queries: Vec<str>, title: str,
@@ -199,7 +200,7 @@ priv fn search_source(program: str, args: Vec<str>, source: str, queries: Vec<st
         _ => "bcsearch8",
     }
     let key = std.json.encode([source.clone(), std.text.join(queries, "\n")].to_vec())
-    if store.get_json("ranked_search_inputs", key) is .Some(cached) {
+    if store.get_json(SEARCH_CACHE_NAMESPACE, key) is .Some(cached) {
         let decoded: Option<CachedSearch> = try { .Some(std.json.decode(cached)?) } catch { std.json.Bad { .. } => .None }
         if decoded is .Some(entry) && entry.expires > std.time.wall_ns() / 1_000_000_000 {
             let safe = for item in entry.candidates {
@@ -227,7 +228,7 @@ priv fn search_source(program: str, args: Vec<str>, source: str, queries: Vec<st
         // The shared cache accepts whole days. The search record expires after twelve hours.
         let entry = CachedSearch { expires: std.time.wall_ns() / 1_000_000_000 + SEARCH_CACHE_TTL_SECONDS,
             candidates: candidates.clone() }
-        let _ = (store.put_json("ranked_search_inputs", key, std.json.encode(entry), 1) ?? false)
+        let _ = (store.put_json(SEARCH_CACHE_NAMESPACE, key, std.json.encode(entry), 1) ?? false)
     }
     SourceSearch { candidates: move candidates, failure: if answered { "" } else { failure ?? "" } }
 }

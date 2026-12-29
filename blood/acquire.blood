@@ -18,7 +18,7 @@ priv fn extract_audio(tools: Tools, settings: Settings, candidate: Candidate, st
         ["ios,android,web", "android_creator,web", "mweb,web", ""]
     } else { [""] }
     let signals = std.sys.Signals.open([.Int, .Term])?
-    defer close_download_signals(move signals)
+    defer close_signals(move signals)
     let deadline = std.sys.Clock.now() + DOWNLOAD_TIMEOUT_SECONDS * 1_000_000_000
     for index in 0u64..clients.len() {
         let client = clients[index]

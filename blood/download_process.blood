@@ -12,7 +12,7 @@ priv const DOWNLOAD_TIMEOUT_SECONDS: u64 = 300
 priv const DOWNLOAD_POLL_NS: u64 = 25_000_000
 priv const DOWNLOAD_LIMIT: u64 = 16 * 1024 * 1024
 
-priv fn close_download_signals(move signals: std.sys.SignalWatcher)
+priv fn close_signals(move signals: std.sys.SignalWatcher)
     needs { std.sys.ProcSys, std.sys.Signals, std.sys.Stdio } {
     try { std.sys.Signals.close(move signals)? } catch {
         std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("WARN: could not close signal watcher: ${kind.message()}"),

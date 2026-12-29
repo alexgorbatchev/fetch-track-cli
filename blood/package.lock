@@ -14,8 +14,8 @@ Lock {
       name: "audio_metadata"
       url: "https://github.com/alexgorbatchev/audio-metadata-blood.git"
       version: "0.1.0"
-      commit: "498c2796b3be6590ec7f1fde16648a5d554c3db4"
-      hash: "blake3:22a59f53ffe619173baf05ff160b37fa2189b40e629d0edd017dadc1a0de1f4c"
+      commit: "500d000524c56427f81dfcb6fb4780114e4edc26"
+      hash: "blake3:b2a978076a7e8e777b812d810c0489cbe775e7f5a54f5c14170388e1f4101722"
       deps: ["chromaprint", "cli_deps", "shazam"]
       caps: [.Clock, .Env, .Fs, .Process, .Random]
     }
@@ -39,8 +39,8 @@ Lock {
       name: "cli_deps"
       url: "https://github.com/alexgorbatchev/cli-deps-blood.git"
       version: "0.1.0"
-      commit: "08ecc15e701145c74fd4e90895456f64a3077cc6"
-      hash: "blake3:fc8855bafe21e1ab78185896253970252a72c0fef486491923852fc5158f9327"
+      commit: "12ff7813cf5601423348c6ca8b8d06130f8cb95b"
+      hash: "blake3:008e877d5810e68f2258a3a3cc9a731d91d2616290a4105a000d3c6c89c0d6f6"
       deps: ["tar", "zip"]
       caps: [.Env, .Fs, .Process]
     }
@@ -57,8 +57,8 @@ Lock {
       name: "shazam"
       url: "https://github.com/alexgorbatchev/shazam-blood.git"
       version: "0.1.0"
-      commit: "8bf2f59a3b9c6981b680f2e71d4cf793b6e673f1"
-      hash: "blake3:efb8bf17856cd81eee9ac79174f26b707a82400a250c70ca3a61b37863b5f877"
+      commit: "ae90a0a05c05bb29c8816bbb3467bfe0f52ef243"
+      hash: "blake3:8061cad7fda3fe699c7e68e3ba5d4d1f49fa90774e7acb40600a5bd7682b1977"
       deps: ["audio"]
       caps: [.Clock, .Env, .Fs, .Process, .Random]
     }

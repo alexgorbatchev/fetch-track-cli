@@ -206,7 +206,7 @@ priv fn domain(matches: cli.Matches, mode: cli_command_kit.Mode) -> u8
     let progress = Progress { reporter: move reporter, job_id: move job_id, cancel: move cancel }
     let (result, status) = try {
         phase(mut progress, "dependencies", 1, "verifying dependencies", options.verbose)?
-        let tools = load_tools(install)?
+        let tools = with_dependency_cancellation() { cancel => load_tools(install, cancel)? }?
         if verifying {
             let (report, radio) = verify_target(tools, options, query, mut progress)?
             (ExecutionResult { target: query.clone(), verification: .Some(move report) },
@@ -215,7 +215,7 @@ priv fn domain(matches: cli.Matches, mode: cli_command_kit.Mode) -> u8
             (acquire(tools, options, query, mut progress)?, 0u8)
         }
     } catch {
-        Cancelled {} => (ExecutionResult { target: query.clone(), status: "error", error: "cancelled" }, 130u8),
+        Cancelled {} | cli_deps.Error.Cancelled => (ExecutionResult { target: query.clone(), status: "error", error: "cancelled" }, 130u8),
         RunError { message } => (ExecutionResult { target: query.clone(), status: "error", error: move message }, 1u8),
         std.sys.IoError { kind, path } => (ExecutionResult { target: query.clone(), status: "error", error: "$path: ${kind.message()}" }, 1u8),
         audio_metadata.Error.Invalid { message } | audio_metadata.Error.Tool { message } | audio_metadata.Error.Provider { message } =>

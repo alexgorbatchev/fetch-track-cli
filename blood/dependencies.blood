@@ -8,26 +8,71 @@ priv fn required() -> Vec<cli_deps.Dependency> {
     ]
 }
 
-priv fn install_tool(dep: cli_deps.Dependency, directory: str) -> cli_deps.Report
+@inline
+priv fn with_dependency_cancellation<R>(body: (std.tasks.CancelSource) -> R from { body } fails E) -> R
+    needs { std.sys.ProcSys, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
+    fails { E, std.sys.IoError, Cancelled } {
+    let cancel = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move cancel)
+    let ready = std.sync.Channel.new<Result<(), std.sys.IoError>>(1)
+    defer std.sync.Channel.release(move ready)
+    let finished = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move finished)
+    let result = scope {
+        let watch = fork { watch_dependency_signals(ready, cancel, finished) }
+        defer {
+            finished.cancel()
+            std.tasks.Task.join_ok(move watch)
+        }
+        let started = try { ready.recv()? } catch {
+            _ => fail std.sys.IoError { kind: .Invalid, path: "signal watcher" },
+        }
+        started?
+        body(cancel)?
+    }
+    if cancel.is_cancelled() { fail Cancelled {} }
+    move result
+}
+
+// Keep the watcher outside blocking probes and uninstall it before the next CLI phase.
+priv fn watch_dependency_signals(ready: std.sync.Channel<Result<(), std.sys.IoError>>,
+    cancel: std.tasks.CancelSource, finished: std.tasks.CancelSource)
+    needs { std.sys.ProcSys, std.sys.Signals, std.sys.Stdio } {
+    if std.os.target() is .Windows { let _ = ready.send(.Ok(())); return }
+    let signals = try { std.sys.Signals.open([.Int, .Term])? } catch {
+        err => { let _ = ready.send(.Err(err)); return },
+    }
+    defer close_signals(move signals)
+    let _ = ready.send(.Ok(()))
+    while !finished.is_cancelled() {
+        let received = try { std.sys.Signals.wait(signals, .Some(25_000_000))?.is_some() } catch {
+            std.sys.IoError { .. } => { cancel.cancel(); return },
+        }
+        if received { cancel.cancel() }
+    }
+    if (std.sys.Signals.try_recv(signals) ?? .None).is_some() { cancel.cancel() }
+}
+
+priv fn install_tool(dep: cli_deps.Dependency, directory: str, cancel: std.tasks.CancelSource) -> cli_deps.Report
     needs { std.sys.Process, std.sys.Fs, std.sys.Env }
     fails { cli_deps.Error, std.sys.IoError } {
     let configured = dep.clone()
     configured.installer = if dep.name == "yt-dlp" {
         let channel = cli_deps.Channel { owner: "yt-dlp", repository: "yt-dlp" }
-        let tag = cli_deps.latest_tag(channel)?
+        let tag = cli_deps.latest_tag(channel, .Some(cancel))?
         .Release(cli_deps.yt_dlp_release(channel, tag, cli_deps.host_platform()?))
     } else { .Package { name: "ffmpeg" } }
-    cli_deps.install(configured, directory, .AllowInstall)?
+    cli_deps.install(configured, directory, .AllowInstall, .Some(cancel))?
 }
 
-priv fn load_tools(auto_install: bool) -> Tools
+priv fn load_tools(auto_install: bool, cancel: std.tasks.CancelSource) -> Tools
     needs { std.sys.Process, std.sys.Fs, std.sys.Env }
     fails { RunError, cli_deps.Error, std.sys.IoError } {
     let directory = cli_deps.managed_bin_dir("fetch-track")?
     let paths: Vec<str> = []
     for dep in required() {
-        let report = cli_deps.verify(dep, directory)?
-        if !report.satisfied() && auto_install { report = install_tool(dep, directory)? }
+        let report = cli_deps.verify(dep, directory, .Some(cancel))?
+        if !report.satisfied() && auto_install { report = install_tool(dep, directory, cancel)? }
         if !report.satisfied() { fail error("${dep.name} ${dep.minimum} or newer is required; run fetch-track dependencies install ${dep.name}") }
         paths.push(report.path ?? "")
     }
@@ -56,46 +101,56 @@ priv struct DependencyOutcome {
     error: str = ""
 }
 
-priv fn dependencies(matches: cli.Matches, cmd: cli.CmdId, verb: str, machine: bool, mode: cli_command_kit.Mode) -> u8
-    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
-    let outcome = try {
-        let result = DependencyOutcome {}
-        let directory = cli_deps.managed_bin_dir("fetch-track")?
-        let tools = required()
-        let names = cli.texts(matches, cmd, "names")
-        if verb == "install" || verb == "update" {
-            for dep in tools {
-                let explicit = names.contains(dep.name)
-                if !explicit && !names.is_empty() { continue }
-                if verb == "install" && !explicit && cli_deps.verify(dep, directory)?.satisfied() { continue }
-                let report: Option<cli_deps.Report> = try { .Some(install_tool(dep, directory)?) } catch {
-                    std.sys.IoError { kind, .. } => {
-                        if result.error.is_empty() { result.error = "${dep.name}: ${kind.message()}" }
-                        .None
-                    },
-                    err => {
-                        if result.error.is_empty() { result.error = "${dep.name}: $err" }
-                        .None
-                    },
-                }
-                if report.is_some() { result.changed.push(dep.name.clone()) }
-            }
-        }
+priv fn dependency_outcome(verb: str, names: Vec<str>, cancel: std.tasks.CancelSource, mut result: DependencyOutcome)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env }
+    fails { cli_deps.Error } {
+    let directory = cli_deps.managed_bin_dir("fetch-track")?
+    let tools = required()
+    if verb == "install" || verb == "update" {
         for dep in tools {
-            let report = cli_deps.verify(dep, directory)?
-            if !report.satisfied() && result.error.is_empty() { result.error = "required dependencies are missing or outdated" }
-            result.dependencies.push(DependencyRecord {
-                name: report.name.clone(), minimum: report.minimum.clone(), detected: (report.version ?? "").clone(),
-                installed: report.path.is_some(), satisfied: report.satisfied(),
-            })
+            let explicit = names.contains(dep.name)
+            if !explicit && !names.is_empty() { continue }
+            if verb == "install" && !explicit && cli_deps.verify(dep, directory, .Some(cancel))?.satisfied() { continue }
+            let report: Option<cli_deps.Report> = try { .Some(install_tool(dep, directory, cancel)?) } catch {
+                cli_deps.Error.Cancelled => fail cli_deps.Error.Cancelled,
+                std.sys.IoError { kind, .. } => {
+                    if result.error.is_empty() { result.error = "${dep.name}: ${kind.message()}" }
+                    .None
+                },
+                err => {
+                    if result.error.is_empty() { result.error = "${dep.name}: $err" }
+                    .None
+                },
+            }
+            if report.is_some() { result.changed.push(dep.name.clone()) }
         }
-        if !result.error.is_empty() { result.status = "error" }
-        move result
-    } catch {
-        err => DependencyOutcome { status: "error", error: "$err" },
     }
+    for dep in tools {
+        let report = cli_deps.verify(dep, directory, .Some(cancel))?
+        if !report.satisfied() && result.error.is_empty() { result.error = "required dependencies are missing or outdated" }
+        result.dependencies.push(DependencyRecord {
+            name: report.name.clone(), minimum: report.minimum.clone(), detected: (report.version ?? "").clone(),
+            installed: report.path.is_some(), satisfied: report.satisfied(),
+        })
+    }
+}
+
+priv fn dependencies(matches: cli.Matches, cmd: cli.CmdId, verb: str, machine: bool, mode: cli_command_kit.Mode) -> u8
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.ProcSys, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    let names = cli.texts(matches, cmd, "names")
+    let outcome = DependencyOutcome {}
+    let cancelled = try {
+        with_dependency_cancellation() { cancel => dependency_outcome(verb, names, cancel, mut outcome)? }?
+        false
+    } catch {
+        Cancelled {} | cli_deps.Error.Cancelled => { outcome.error = "cancelled"; true },
+        std.sys.IoError { kind, path } => { outcome.error = "$path: ${kind.message()}"; false },
+        err => { outcome.error = "$err"; false },
+    }
+    if !outcome.error.is_empty() { outcome.status = "error" }
+    let error_status = if cancelled { 130u8 } else { 1u8 }
     if machine {
-        try { std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(outcome)}\n")? } catch { std.sys.IoError { .. } => return 1 }
+        try { std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(outcome)}\n")? } catch { std.sys.IoError { .. } => return error_status }
     } else {
         let output = ""
         for record in outcome.dependencies {
@@ -103,10 +158,11 @@ priv fn dependencies(matches: cli.Matches, cmd: cli.CmdId, verb: str, machine: b
             let version = if record.detected.is_empty() { "unknown" } else { record.detected.clone() }
             output.push("${record.name}: $status (version $version, min ${record.minimum})\n")
         }
-        try { std.sys.Stdio.write_out_no_sigpipe(output)? } catch { std.sys.IoError { .. } => return 1 }
+        try { std.sys.Stdio.write_out_no_sigpipe(output)? } catch { std.sys.IoError { .. } => return error_status }
     }
     if outcome.error.is_empty() { return 0 }
-    cli_command_kit.write(cli_command_kit.failure(mode, outcome.error)) ?? 1
+    let status = cli_command_kit.write(cli_command_kit.failure(mode, outcome.error)) ?? 1
+    if cancelled { 130 } else { status }
 }
 
 @derive(std.Json)

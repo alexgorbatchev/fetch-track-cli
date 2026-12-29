@@ -79,6 +79,8 @@ def search_fixture(root, case, target):
             record("premium", "Ada & Ben - Signal Fire (Iona Remix)", 390, monetization_model="SUB_HIGH_TIER"),
             record("other", "Ada & Ben - Something else", 350),
         ]
+    if case == "unicode":
+        return [record("composed", "Ada - Café", 420), record("decomposed", "Ada - Cafe\u0301", 420)]
     if case == "duplicate":
         base = record("first", "Ada - Signal", 300.01, uploader="Ada")
         return [
@@ -398,12 +400,49 @@ def check_retry(fixture, binary, is_rust=False):
     assert fixture.clients == [f"{client} {original}" for client in CLIENTS], fixture.clients
 
 
+def check_unicode_cache(fixture, blood, rust, baseline):
+    flags = ["--list-candidates", "--sources", "youtube"]
+    query = "Ada - Cafe"
+    slot = "unicode"
+    home = fixture.root / f"cache-{slot}"
+
+    def candidates(binary, case, search, expected, cache=None):
+        status, out, err, calls = fixture.run(binary, case, flags, search, cache=cache)
+        assert status == 0, (status, out, err, calls)
+        assert [(row["id"], row["score"]) for row in json.loads(out)["candidates"]] == [(expected, 422)], out
+        return calls
+
+    previous = {}
+    if baseline:
+        assert len(candidates(baseline, "unicode", query, "decomposed", cache=slot)) == 4
+        previous = {path: path.read_bytes() for path in home.rglob("consumer-json-*")}
+        assert len(previous) == 1, previous
+        entry = json.loads(next(iter(previous.values())).split(b"\n", 1)[1])
+        assert {row["id"] for row in entry["candidates"]} == {"decomposed"}, entry
+
+    assert len(candidates(blood, "unicode", query, "composed", cache=slot)) == 4
+    current = {path: path.read_bytes() for path in home.rglob("consumer-json-*")}
+    assert len(current) == len(previous) + 1, current.keys()
+    assert all(current[path] == contents for path, contents in previous.items()), current.keys()
+    assert not candidates(blood, "failed", query, "composed", cache=slot)
+    assert {path: path.read_bytes() for path in home.rglob("consumer-json-*")} == current
+
+    for search in ("Ada - Café", "Ada - Cafe\u0301"):
+        assert len(candidates(blood, "unicode", search, "composed")) == 4
+    if rust:
+        for search in (query, "Ada - Café", "Ada - Cafe\u0301"):
+            assert len(candidates(rust, "unicode", search, "composed")) == 4
+
+
 def main():
     blood = str(Path(sys.argv[1]).resolve())
     reference = sys.argv[2] if len(sys.argv) > 2 else os.environ.get("FETCH_TRACK_RUST_CLI")
     rust = str(Path(reference).resolve()) if reference else None
+    baseline = os.environ.get("FETCH_TRACK_LEGACY_BLOOD_CLI")
+    baseline = str(Path(baseline).resolve()) if baseline else None
     with tempfile.TemporaryDirectory(prefix="fetch-track-ranking-") as directory:
         fixture = Fixture(Path(directory))
+        check_unicode_cache(fixture, blood, rust, baseline)
         check_catalog(fixture, blood, rust)
         for binary in filter(None, (blood, rust)):
             check_selection(fixture, binary)
