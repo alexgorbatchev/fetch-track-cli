@@ -14,6 +14,13 @@ import time
 
 HOST = "http://127.0.0.1:9"
 QUERY = "Ada - Signal (Radio Edit)"
+CLIENTS = (
+    "youtube:player_client=ios,android,web",
+    "youtube:player_client=android_creator,web",
+    "youtube:player_client=mweb,web",
+    "default",
+)
+TEMPORARY = "ERROR: unable to download video data: connection reset by peer"
 VERSIONS = (
     ("radio", "Ada - Signal (Radio Edit)", 200, {"uploader": "Ada"}),
     ("original", "Ada - Signal (Original Mix)", 410, {"uploader": "Ada"}),
@@ -119,6 +126,34 @@ def extractor(args):
             print("fixture download unavailable", file=sys.stderr)
             return 1
         output = Path(args[args.index("-o") + 1]).with_name("Ada - Signal.flac")
+        client = args[args.index("--extractor-args") + 1] if "--extractor-args" in args else "default"
+        with (root / "clients").open("a") as log:
+            log.write(f"{client} {target}\n")
+        if case == "access-denied":
+            print("ERROR: HTTP Error 403: Forbidden (connection reset by peer)", file=sys.stderr)
+            return 1
+        if case == "mixed-error":
+            print("ERROR: sign in to confirm access", file=sys.stderr)
+            print(TEMPORARY, file=sys.stderr)
+            return 1
+        if case == "bad-report":
+            print('__FETCH_PATH__"not-in-staging"')
+            return 0
+        if ((case == "retry-next" and client == CLIENTS[0]) or
+                (case == "retry" and client in CLIENTS[:3]) or
+                (case == "retry-fallback" and target.endswith("/original"))):
+            print('__FETCH_PROGRESS__{"downloaded_bytes":25,"total_bytes":50,"status":"downloading"}')
+            print('__FETCH_PROGRESS__{"downloaded_bytes":50,"total_bytes":50,"status":"finished"}')
+            if case == "retry":
+                output.write_text("interrupted output")
+            print(TEMPORARY, file=sys.stderr)
+            return 1
+        if case == "retry":
+            if output.exists():
+                print("fixture found output from an earlier attempt", file=sys.stderr)
+                return 1
+            print('__FETCH_PROGRESS__{"downloaded_bytes":10,"total_bytes":50,"status":"downloading"}')
+            print('__FETCH_PROGRESS__{"downloaded_bytes":40,"total_bytes":50,"status":"downloading"}')
         shutil.copyfile(os.environ["FIXTURE_AUDIO"], output)
         print('__FETCH_PROGRESS__{"downloaded_bytes":50,"total_bytes":50,"status":"finished"}')
         print("__FETCH_PATH__" + json.dumps(str(output)))
@@ -144,11 +179,11 @@ class Fixture:
                        check=True, timeout=10)
         self.runs = 0
 
-    def run(self, cli, case, flags, query=QUERY, cache=False, agent="1"):
+    def run(self, cli, case, flags, query=QUERY, cache=None, agent="1"):
         self.runs += 1
         root = self.root / str(self.runs)
         root.mkdir()
-        home = self.root / ("cache-home" if cache else f"home-{self.runs}")
+        home = self.root / (f"cache-{cache}" if cache else f"home-{self.runs}")
         home.mkdir(exist_ok=True)
         env = {"PATH": self.path, "HOME": str(home), "XDG_CACHE_HOME": str(home / "cache"),
                "XDG_DATA_HOME": str(home / "data"), "AGENT": agent, "FIXTURE_ROOT": str(root),
@@ -168,6 +203,8 @@ class Fixture:
                     child.communicate()
                 raise
         calls = root / "calls"
+        clients = root / "clients"
+        self.clients = clients.read_text().splitlines() if clients.exists() else []
         return child.returncode, stdout, stderr, (calls.read_text().splitlines() if calls.exists() else [])
 
 
@@ -262,6 +299,105 @@ def check_empty_search(fixture, binary):
         assert all(call.startswith("search ") for call in calls), calls
 
 
+def check_cache(fixture, binary, is_rust=False):
+    flags = ["--list-candidates", "--sources", "youtube"]
+    slot = "rust" if is_rust else "blood"
+    start = int(time.time())
+    status, out, err, calls = fixture.run(binary, "versions", flags, cache=slot)
+    end = int(time.time())
+    assert status == 0 and len(calls) == 4, (status, out, err, calls)
+    expected = json.loads(out)
+    home = fixture.root / f"cache-{slot}"
+    files = list(home.rglob("*.json" if is_rust else "consumer-json-*"))
+    assert len(files) == 1, files
+    path = files[0]
+    initial = path.read_text()
+    outer, payload = ("", initial) if is_rust else initial.split("\n", 1)
+    entry = json.loads(payload)
+    assert start + 43200 <= entry["expires"] <= end + 43200, entry
+    status, out, err, calls = fixture.run(binary, "failed", flags, cache=slot)
+    assert status == 0 and json.loads(out) == expected and not calls, (status, out, err, calls)
+    status, out, err, calls = fixture.run(binary, "empty", [*flags, "--no-cache"], cache=slot)
+    assert status == 1 and "no matching candidate found" in (out + err) and len(calls) == 4, (status, out, err, calls)
+    assert path.read_text() == initial, "cache bypass wrote a new entry"
+    other = ["--list-candidates", "--sources", "soundcloud"]
+    status, out, err, calls = fixture.run(binary, "versions", other, cache=slot)
+    assert status == 0 and len(calls) == 4 and all("scsearch8:" in call for call in calls), (status, out, err, calls)
+    status, out, err, calls = fixture.run(binary, "versions", flags, query="Signal", cache=slot)
+    assert status == 0 and calls == ["search ytsearch8:Signal"], (status, out, err, calls)
+
+    if not is_rust:
+        entry["candidates"][0]["webpage_url"] = "http://synthetic@127.0.0.1:9/audio"
+        path.write_text(outer + "\n" + json.dumps(entry))
+        status, out, err, calls = fixture.run(binary, "versions", flags, cache=slot)
+        assert status == 0 and json.loads(out) == expected and len(calls) == 4, (status, out, err, calls)
+        entry = json.loads(path.read_text().split("\n", 1)[1])
+
+    entry["expires"] = int(time.time()) - 1
+    path.write_text(("" if is_rust else outer + "\n") + json.dumps(entry))
+    status, out, err, calls = fixture.run(binary, "versions", flags, cache=slot)
+    assert status == 0 and json.loads(out) == expected and len(calls) == 4, (status, out, err, calls)
+    replacement = path.read_text()
+    payload = replacement if is_rust else replacement.split("\n", 1)[1]
+    assert json.loads(payload)["expires"] > time.time()
+
+    # One source can be reused when another fails. A partial or failed answer must be retried.
+    slot += "-partial"
+    sources = ["--list-candidates", "--sources", "youtube,soundcloud"]
+    status, out, err, calls = fixture.run(binary, "malformed", sources, cache=slot)
+    assert status == 0 and [item["id"] for item in json.loads(out)["candidates"]] == ["survives"], (status, out, err, calls)
+    status, out, err, calls = fixture.run(binary, "failed", sources, cache=slot)
+    assert status == 1 and len(calls) == 8, (status, out, err, calls)
+    status, out, err, calls = fixture.run(binary, "versions", flags, cache=slot)
+    assert status == 0 and json.loads(out) == expected and len(calls) == 4, (status, out, err, calls)
+    status, out, err, calls = fixture.run(binary, "versions", sources, cache=slot)
+    assert status == 0 and len(calls) == 4 and all("scsearch8:" in call for call in calls), (status, out, err, calls)
+
+    slot += "-empty"
+    for expected_count in (4, 0):
+        status, out, err, calls = fixture.run(binary, "empty", flags, cache=slot)
+        assert status == 1 and "no matching candidate found" in (out + err) and len(calls) == expected_count, (status, out, err, calls)
+
+
+def check_retry(fixture, binary, is_rust=False):
+    flags = ["--json", "--sources", "youtube", "--progress-target", "stdout"]
+    original = f"{HOST}/original"
+    radio = f"{HOST}/radio"
+    fixed = ["--candidate-url", original]
+    if not is_rust:
+        status, out, err, _ = fixture.run(binary, "retry", [*flags, *fixed])
+        events = [json.loads(line) for line in out.splitlines()]
+        assert status == 0 and Path(events[-1]["output_file"]).read_bytes() == fixture.audio.read_bytes(), (status, out, err)
+        assert fixture.clients == [f"{client} {original}" for client in CLIENTS], fixture.clients
+        assert [event["candidate"]["url"] for event in events if event.get("type") == "candidate_selected"] == [original]
+        updates = [event for event in events if event.get("type") == "progress"]
+        assert [event["percent"] for event in updates] == [50, 56], updates
+        assert all(event["message"] == "downloading" for event in updates), updates
+        assert events[-2]["type"] == "complete" and events[-2]["percent"] == 100, events
+        assert sorted(Path(events[-1]["output_file"]).parent.iterdir()) == [Path(events[-1]["output_file"])]
+
+        for case in ("access-denied", "mixed-error", "bad-report"):
+            status, out, err, _ = fixture.run(binary, case, [*flags, *fixed])
+            assert status == 1 and fixture.clients == [f"{CLIENTS[0]} {original}"], (case, status, out, err, fixture.clients)
+        status, out, err, _ = fixture.run(binary, "retry-fallback", ["--json", "--sources", "bandcamp"])
+        assert status == 0 and fixture.clients == [f"default {original}", f"default {radio}"], (status, out, err, fixture.clients)
+
+    status, out, err, _ = fixture.run(binary, "retry-next", [*flags, *fixed])
+    events = [json.loads(line) for line in out.splitlines()]
+    assert status == 0 and events[-1]["selected_candidate"]["webpage_url"] == original, (status, out, err)
+    assert Path(events[-1]["output_file"]).read_bytes() == fixture.audio.read_bytes()
+    assert fixture.clients == [f"{client} {original}" for client in CLIENTS[:2]], fixture.clients
+
+    status, out, err, _ = fixture.run(binary, "retry-fallback", flags)
+    events = [json.loads(line) for line in out.splitlines()]
+    assert status == 0 and events[-1]["selected_candidate"]["webpage_url"] == radio, (status, out, err)
+    assert Path(events[-1]["output_file"]).read_bytes() == fixture.audio.read_bytes()
+    assert fixture.clients == [f"{client} {original}" for client in CLIENTS] + [f"{CLIENTS[0]} {radio}"], fixture.clients
+    status, out, err, _ = fixture.run(binary, "retry-fallback", [*flags, *fixed])
+    assert status == 1 and TEMPORARY in (out + err), (status, out, err)
+    assert fixture.clients == [f"{client} {original}" for client in CLIENTS], fixture.clients
+
+
 def main():
     blood = str(Path(sys.argv[1]).resolve())
     reference = sys.argv[2] if len(sys.argv) > 2 else os.environ.get("FETCH_TRACK_RUST_CLI")
@@ -272,12 +408,9 @@ def main():
         for binary in filter(None, (blood, rust)):
             check_selection(fixture, binary)
             check_empty_search(fixture, binary)
-        # An incomplete response from one query must not poison the source cache.
-        for attempt in range(2):
-            status, out, err, calls = fixture.run(
-                blood, "malformed", ["--list-candidates", "--sources", "youtube"], cache=True)
-            assert status == 0 and len(calls) == 4, (attempt, status, out, err, calls)
-        print(f"Search and selection fixtures passed ({fixture.runs} CLI runs).")
+            check_cache(fixture, binary, is_rust=binary == rust)
+            check_retry(fixture, binary, is_rust=binary == rust)
+        print(f"Search, cache and extraction fixtures passed ({fixture.runs} CLI runs).")
 
 
 if __name__ == "__main__":

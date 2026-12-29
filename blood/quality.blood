@@ -221,6 +221,6 @@ priv fn verify_target(tools: Tools, options: Settings, target: str, mut progress
     if url.is_empty() { return verify_file(tools, target, options.minimum)? }
     let stage = std.r#test.TempDir.new_in(".", "fetch-track-verify")?
     defer std.r#test.TempDir.close_quiet(move stage)
-    let path = download(tools, options, url, std.sys.Fs.resolve(stage.path())?, mut progress)?
+    let path = download(tools, options, Candidate { url: move url }, std.sys.Fs.resolve(stage.path())?, mut progress)?
     verify_file(tools, path, options.minimum)?
 }

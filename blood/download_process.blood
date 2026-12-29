@@ -3,6 +3,12 @@ namespace fetch_track_cli
 @derive(Copy)
 priv struct Cancelled {}
 
+priv struct ExtractorExit {
+    message: str
+    retryable: bool
+}
+
+priv const DOWNLOAD_TIMEOUT_SECONDS: u64 = 300
 priv const DOWNLOAD_POLL_NS: u64 = 25_000_000
 priv const DOWNLOAD_LIMIT: u64 = 16 * 1024 * 1024
 
@@ -46,18 +52,41 @@ priv fn download_line(line: [u8], mut path: str, mut progress: Progress)
         let update: Transfer = try { std.json.decode(text[progress_prefix.len()..])? } catch {
             std.json.Bad { .. } => return,
         }
+        // Process output can report "finished" before the download returns a usable file.
+        if update.status != "downloading" { return }
         let total = update.total_bytes ?? update.total_bytes_estimate ?? 0.0
         let received = update.downloaded_bytes ?? 0.0
         let percent = if total > 0.0 { 40.0 + std.f64.clamp(received / total, 0.0, 1.0) * 20.0 } else { 40.0 }
-        emit(mut progress, Event { kind: "progress", phase: "download", percent, message: update.status.clone() })?
+        if percent > progress.percent {
+            emit(mut progress, Event { kind: "progress", phase: "download", percent, message: update.status.clone() })?
+        }
     }
 }
 
-priv fn run_download(program: str, move args: Vec<str>, mut progress: Progress) -> str
-    needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.sys.Process, std.sys.ProcSys, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
-    fails { RunError, std.sys.IoError, Cancelled } {
-    let signals = std.sys.Signals.open([.Int, .Term])?
-    defer close_download_signals(move signals)
+priv fn temporary_extractor_error(message: str) -> bool {
+    // Only a single terminal transport error can trigger a client retry.
+    let diagnostic = std.text.lower(message)
+    let lines = diagnostic.split("\n")
+    let last = lines.get_cloned(lines.len() - 1) ?? ""
+    if !last.starts_with("error: unable to download video data: ") { return false }
+    let errors = 0u64
+    for line in lines {
+        if line.trim().starts_with("error: ") { errors += 1 }
+    }
+    if errors != 1 { return false }
+    for detail in ["connection reset by peer", "connection refused", "the read operation timed out",
+        "temporary failure in name resolution", "http error 502: bad gateway",
+        "http error 503: service unavailable", "http error 504: gateway timeout"] {
+        if last.ends_with(detail) || last.ends_with("$detail)") { return true }
+    }
+    false
+}
+
+priv fn run_download(program: str, move args: Vec<str>, signals: std.sys.SignalWatcher, deadline: u64, mut progress: Progress) -> str
+    needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.sys.Process, std.sys.ProcSys, std.sys.Signals, std.tasks.Tasks }
+    fails { RunError, std.sys.IoError, Cancelled, ExtractorExit } {
+    if std.sys.Signals.try_recv(signals)?.is_some() { fail Cancelled {} }
+    if std.sys.Clock.now() >= deadline { fail error("yt-dlp timed out after $DOWNLOAD_TIMEOUT_SECONDS seconds") }
     let command = std.sys.command(program)
     command.args = move args
     let options = std.sys.SpawnOptions.piped()
@@ -67,7 +96,6 @@ priv fn run_download(program: str, move args: Vec<str>, mut progress: Progress) 
     defer std.sys.IoChild.abort(move child)
     let finished = false
     defer if !finished { terminate_download(mut child) }
-    let deadline = std.sys.Clock.now() + 300_000_000_000
     let stdout = std.bytes.Bytes.new()
     let stderr = std.bytes.Bytes.new()
     let stdout_eof = false
@@ -78,7 +106,7 @@ priv fn run_download(program: str, move args: Vec<str>, mut progress: Progress) 
     loop {
         if std.sys.Signals.try_recv(signals)?.is_some() { fail Cancelled {} }
         let now = std.sys.Clock.now()
-        if now >= deadline { fail error("yt-dlp timed out after 300 seconds") }
+        if now >= deadline { fail error("yt-dlp timed out after $DOWNLOAD_TIMEOUT_SECONDS seconds") }
         if !stdout_eof {
             stdout_eof = try { child.read_stdout_within(mut stdout, DOWNLOAD_POLL_NS)? == 0 } catch {
                 std.sys.IoError { kind: .TimedOut, .. } => false,
@@ -106,7 +134,8 @@ priv fn run_download(program: str, move args: Vec<str>, mut progress: Progress) 
                 finished = true
                 if !(exit is .Code { code: 0 }) {
                     let message = std.text.from_utf8_lossy(stderr.view_of()).trim().clone()
-                    fail error(if message.is_empty() { "yt-dlp failed" } else { move message })
+                    let retryable = (exit is .Code { code: 1 }) && temporary_extractor_error(message)
+                    fail ExtractorExit { message: if message.is_empty() { "yt-dlp failed" } else { move message }, retryable }
                 }
                 return move path
             }

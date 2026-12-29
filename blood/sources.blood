@@ -23,10 +23,17 @@ priv fn split_query(query: str) -> (str, str) {
     (artist.trim().clone(), std.text.join(pieces[1..].to_vec(), " - ").trim().clone())
 }
 
+priv fn http_host(raw: str) -> Option<str> {
+    let parsed = try { std.url.parse(raw)? } catch { std.Malformed {} => return .None }
+    if (parsed.scheme == "https" || parsed.scheme == "http")
+        && !parsed.host.is_empty() && parsed.userinfo.is_empty() {
+        return .Some(move parsed.host)
+    }
+    .None
+}
+
 priv fn http_url(raw: str) -> bool {
-    let parsed = try { std.url.parse(raw)? } catch { std.Malformed {} => return false }
-    (parsed.scheme == "https" || parsed.scheme == "http")
-        && !parsed.host.is_empty() && parsed.userinfo.is_empty()
+    http_host(raw).is_some()
 }
 
 priv fn known_source_host(host: str) -> bool {
@@ -175,6 +182,14 @@ priv struct SourceSearch {
     failure: str = ""
 }
 
+@derive(std.Json)
+priv struct CachedSearch {
+    expires: i64
+    candidates: Vec<Candidate>
+}
+
+priv const SEARCH_CACHE_TTL_SECONDS: i64 = 43_200
+
 priv fn search_source(program: str, args: Vec<str>, source: str, queries: Vec<str>, title: str,
     store: audio_metadata.Cache) -> SourceSearch
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
@@ -183,32 +198,38 @@ priv fn search_source(program: str, args: Vec<str>, source: str, queries: Vec<st
         "soundcloud" => "scsearch8",
         _ => "bcsearch8",
     }
-    // Old entries used different filtering and query-failure rules.
     let key = std.json.encode([source.clone(), std.text.join(queries, "\n")].to_vec())
     if store.get_json("ranked_search_inputs", key) is .Some(cached) {
-        let decoded: Option<Vec<Candidate>> = try { .Some(std.json.decode(cached)?) } catch { std.json.Bad { .. } => .None }
-        if decoded is .Some(items) { return SourceSearch { candidates: items.clone() } }
+        let decoded: Option<CachedSearch> = try { .Some(std.json.decode(cached)?) } catch { std.json.Bad { .. } => .None }
+        if decoded is .Some(entry) && entry.expires > std.time.wall_ns() / 1_000_000_000 {
+            let safe = for item in entry.candidates {
+                if item.source != source || !http_url(item.url) { break false }
+            } else { true }
+            if safe { return SourceSearch { candidates: entry.candidates.clone() } }
+        }
     }
     let candidates: Vec<Candidate> = []
     let answered = false
-    let failure = ""
+    let failure: Option<str> = .None
     for phrase in queries {
         let command = args.clone()
         command.push("$prefix:$phrase")
         let found = try {
             parse_results(command_output(program, command[..], 25, 8 * 1024 * 1024)?, source, title)?
         } catch {
-            RunError { message } => { failure = move message; continue },
-            std.sys.IoError { kind, .. } => { failure = kind.message(); continue },
+            RunError { message } => { failure = .Some(move message); continue },
+            std.sys.IoError { kind, .. } => { failure = .Some(kind.message()); continue },
         }
         answered = true
         for item in found { candidates.push(item.clone()) }
     }
-    if failure.is_empty() {
-        // This cache API accepts whole days. A partial source answer is never cached.
-        let _ = (store.put_json("ranked_search_inputs", key, std.json.encode(candidates), 1) ?? false)
+    if failure.is_none() {
+        // The shared cache accepts whole days. The search record expires after twelve hours.
+        let entry = CachedSearch { expires: std.time.wall_ns() / 1_000_000_000 + SEARCH_CACHE_TTL_SECONDS,
+            candidates: candidates.clone() }
+        let _ = (store.put_json("ranked_search_inputs", key, std.json.encode(entry), 1) ?? false)
     }
-    SourceSearch { candidates: move candidates, failure: if answered { "" } else { move failure } }
+    SourceSearch { candidates: move candidates, failure: if answered { "" } else { failure ?? "" } }
 }
 
 priv fn search(tools: Tools, settings: Settings, query: str, artist: str, title: str,

@@ -58,6 +58,7 @@ set -eu
 mode=download
 previous=
 pattern=
+client=
 for word do
     case "$word" in
         --version) printf '2026.10.01\n'; exit 0 ;;
@@ -65,6 +66,7 @@ for word do
         --flat-playlist) mode=search ;;
     esac
     if [ "$previous" = -o ]; then pattern=$word; fi
+    if [ "$previous" = --extractor-args ]; then client=$word; fi
     previous=$word
 done
 printf '%s %s\n' "$mode" "$previous" >>"$FIXTURE_LOG"
@@ -78,6 +80,11 @@ case "$mode" in
     download)
         test -n "$pattern"
         if [ -n "${FIXTURE_SIGNALS:-}" ]; then
+            printf '%s\n' "$client" >>"$FIXTURE_SIGNALS/clients"
+            if [ "$client" = 'youtube:player_client=ios,android,web' ]; then
+                printf '%s\n' 'ERROR: unable to download video data: connection reset by peer' >&2
+                exit 1
+            fi
             exec python3 - "$FIXTURE_SIGNALS" <<'PY_FIXTURE'
 import os
 from pathlib import Path
@@ -225,6 +232,8 @@ track=
 test "$status" -eq 130
 test -f "$tmp/signals/leader-terminated"
 test -f "$tmp/signals/child-terminated"
+printf '%s\n' youtube:player_client=ios,android,web youtube:player_client=android_creator,web >"$tmp/expected-clients"
+cmp "$tmp/expected-clients" "$tmp/signals/clients"
 jq -se 'any(.[]; .type == "error" and .phase == "download" and .error == "cancelled")' "$tmp/cancel.jsonl" >/dev/null
 test -z "$(find "$tmp/cancel" -mindepth 1 -print)"
 
