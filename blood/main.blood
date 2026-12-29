@@ -1,0 +1,271 @@
+namespace fetch_track_cli
+
+priv const VERSION: str = "1.13.1"
+
+priv fn app() -> cli_command_kit.App fails { cli_command_kit.SetupError } {
+    let spec = cli.with_version(cli.root("fetch-track", "Find, download, verify, and tag native audio tracks"), VERSION)
+    let _ = cli.default_sub(mut spec, cli.ROOT_CMD, "")
+    let track = cli.sub(mut spec, cli.ROOT_CMD, "track", "Inspect audio tracks")
+    let verify = cli.sub(mut spec, track, "verify", "Inspect a file or URL for mix structure and audio quality")
+    let legacy_verify = cli.sub(mut spec, cli.ROOT_CMD, "verify", "Inspect a file or URL for mix structure and audio quality")
+    let deps = cli.sub_aliased(mut spec, cli.ROOT_CMD, "dependencies", ["deps"], "Manage required external tools")
+    let check = cli.sub(mut spec, deps, "check", "Check installed and required versions")
+    let install = cli.sub_aliased(mut spec, deps, "install", ["add", "get"], "Install named or missing tools")
+    let update = cli.sub_aliased(mut spec, deps, "update", ["upgrade"], "Update named tools or all tools")
+    let self_group = cli.sub(mut spec, cli.ROOT_CMD, "self", "Manage this executable")
+    let self_update = cli.sub(mut spec, self_group, "update", "Install a published release")
+    let legacy_update = cli.sub_aliased(mut spec, cli.ROOT_CMD, "upgrade", ["self-update", "update-self"], "Install a published release")
+    let _ = cli.arg(mut spec, cli.ROOT_CMD, "query", .Many, cli.Attrs {
+        role: .Positional { value_name: "QUERY" }, help: "Track search query or URL",
+    })
+    for cmd in [verify, legacy_verify] {
+        let _ = cli.arg(mut spec, cmd, "target", .Many, cli.Attrs {
+            role: .Positional { value_name: "TARGET" }, help: "Local audio file or HTTP(S) URL",
+        })
+        bandwidth_arg(mut spec, cmd)
+    }
+    for cmd in [install, update] {
+        let _ = cli.arg(mut spec, cmd, "names", .Many, cli.Attrs {
+            role: .Positional { value_name: "DEPENDENCY" }, choices: ["yt-dlp", "ffmpeg", "ffprobe"],
+        })
+    }
+    for cmd in [cli.ROOT_CMD, track, verify, legacy_verify, deps, check, install, update, self_group, self_update, legacy_update] {
+        for (name, short, help) in [
+            ("json", "", "Output machine-readable JSON to stdout"),
+            ("verbose", "v", "Show detailed progress"),
+            ("debug", "", "Show detailed progress with elapsed milliseconds"),
+            ("auto-install", "", "Install missing external tools without prompting"),
+        ] {
+            let _ = cli.arg(mut spec, cmd, name.clone(), .Toggle, cli.Attrs {
+                role: .Flag { short: short.clone() }, help: help.clone(),
+            })
+        }
+    }
+    let switches: Vec<(str, str, Vec<str>, str)> = [
+        ("skip-verify", "", [], "Skip audio spectrum inspection"),
+        ("skip-metadata", "", ["no-metadata"], "Skip metadata lookup and tagging"),
+        ("interactive", "i", [], "Choose among search candidates"),
+        ("no-cache", "", [], "Bypass cached search and metadata"),
+        ("list-candidates", "", [], "List ranked candidates as JSON without downloading"),
+        ("skip-fingerprint", "", [], "Skip fingerprint confirmation"),
+    ]
+    for (name, short, aliases, help) in switches {
+        let _ = cli.arg(mut spec, cli.ROOT_CMD, name.clone(), .Toggle, cli.Attrs {
+            role: .Flag { short: short.clone(), aliases: aliases.clone() }, help: help.clone(), hidden: name == "skip-fingerprint",
+        })
+    }
+    let _ = cli.arg(mut spec, cli.ROOT_CMD, "out-dir", .Maybe, cli.Attrs {
+        role: .Option { short: "o", value_name: "DIRECTORY", default: .Some(".") },
+        help: "Save tracks in this directory", complete: "dirs",
+    })
+    let _ = cli.arg(mut spec, cli.ROOT_CMD, "sources", .Maybe, cli.Attrs {
+        role: .Option { short: "s", value_name: "SOURCES", default: .Some("youtube,soundcloud") },
+        help: "Comma-separated search sources: youtube,soundcloud,bandcamp",
+    })
+    let _ = cli.arg(mut spec, cli.ROOT_CMD, "confirm-fingerprint", .Maybe, cli.Attrs {
+        role: .Option { value_name: "BOOL", default: .Some("true") },
+        opts: cli.ArgOptions { default_missing: "true" }, choices: ["true", "false"],
+        help: "Reject query downloads recognized as another recording",
+    })
+    let _ = cli.arg(mut spec, cli.ROOT_CMD, "js-runtime", .Maybe, cli.Attrs {
+        role: .Option { value_name: "RUNTIME", default: .Some("auto") },
+        choices: ["auto", "deno", "node", "bun", "quickjs", "none"],
+        help: "JavaScript runtime for yt-dlp",
+    })
+    for (name, placeholder, help) in [
+        ("candidate-url", "URL", "Download only this previously listed candidate URL"),
+        ("progress-target", "URI", "Stream NDJSON to unix://, tcp://, fd://, stdout, or stderr"),
+        ("progress-socket", "PATH", "Shortcut for --progress-target with a Unix socket path"),
+        ("job-id", "ID", "Job ID included in progress events"),
+    ] {
+        let _ = cli.arg(mut spec, cli.ROOT_CMD, name.clone(), .Maybe, cli.Attrs {
+            role: .Option { value_name: placeholder.clone() }, help: help.clone(),
+        })
+    }
+    bandwidth_arg(mut spec, cli.ROOT_CMD)
+    cli_command_kit.setup(move spec, cli_command_kit.Options {
+        skill: .Some(cli_command_kit.SkillSource { repository: "alexgorbatchev/fetch-track-cli", branch: "main" }),
+    })?
+}
+
+priv fn bandwidth_arg(mut spec: cli.Spec, cmd: cli.CmdId) {
+    let _ = cli.arg(mut spec, cmd, "min-bandwidth-khz", .Maybe, cli.Attrs {
+        role: .Option { value_name: "KHZ", default: .Some("19.0") },
+        help: "Minimum audio bandwidth in kHz (Opus also needs 145 kbps average at 19 kHz+)",
+    })
+}
+
+priv fn option(matches: cli.Matches, cmd: cli.CmdId, name: str) -> str {
+    cli.texts(matches, cmd, name).get_cloned(0) ?? ""
+}
+
+priv fn flag(matches: cli.Matches, cmd: cli.CmdId, name: str) -> bool {
+    option(matches, cmd, name) == "true" || (cmd != cli.ROOT_CMD && option(matches, cli.ROOT_CMD, name) == "true")
+}
+
+priv fn settings(matches: cli.Matches, cmd: cli.CmdId) -> Settings fails { RunError } {
+    let sources: Vec<str> = []
+    for raw in option(matches, cli.ROOT_CMD, "sources").split(",") {
+        let source = raw.trim().clone()
+        if !(source is "youtube" | "soundcloud" | "bandcamp") {
+            fail error("sources must contain youtube, soundcloud and/or bandcamp")
+        }
+        if !sources.contains(source) { sources.push(move source) }
+    }
+    let raw_minimum = option(matches, cmd, "min-bandwidth-khz")
+    let khz = try { std.num.parse_f64(raw_minimum.trim())? } catch { _ => fail error("invalid bandwidth value $raw_minimum") }
+    if !std.f64.is_finite(khz) || khz < 0.0 { fail error("min-bandwidth-khz must be zero (the default) or a positive number") }
+    let minimum = if khz == 0.0 { 19_000u32 } else { std.num.min(std.f64.round(khz * 1000.0), 4294967295.0).to_u32() }
+    Settings {
+        out_dir: option(matches, cli.ROOT_CMD, "out-dir"), sources: move sources,
+        skip_verify: flag(matches, cli.ROOT_CMD, "skip-verify"), skip_metadata: flag(matches, cli.ROOT_CMD, "skip-metadata"),
+        no_cache: flag(matches, cli.ROOT_CMD, "no-cache"), list_candidates: flag(matches, cli.ROOT_CMD, "list-candidates"),
+        interactive: flag(matches, cli.ROOT_CMD, "interactive"),
+        confirm_fingerprint: option(matches, cli.ROOT_CMD, "confirm-fingerprint") != "false" && !flag(matches, cli.ROOT_CMD, "skip-fingerprint"),
+        candidate_url: option(matches, cli.ROOT_CMD, "candidate-url").trim().clone(),
+        minimum, runtime: option(matches, cli.ROOT_CMD, "js-runtime"),
+        verbose: flag(matches, cmd, "verbose") || flag(matches, cmd, "debug"),
+    }
+}
+
+priv fn send_error(mode: cli_command_kit.Mode, machine: bool, target: str, message: str) -> u8
+    needs { std.sys.Env, std.sys.Stdio } {
+    if machine {
+        let result = ExecutionResult { target: target.clone(), status: "error", error: message.clone() }
+        let _ = std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(result)}\n") ?? ()
+    }
+    cli_command_kit.write(cli_command_kit.failure(mode, message)) ?? 1
+}
+
+priv fn domain(matches: cli.Matches, mode: cli_command_kit.Mode) -> u8
+    needs {
+        std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
+        std.sys.Dns, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks
+    } {
+    let root = cli.chosen(matches, cli.ROOT_CMD)
+    let child = if root == cli.ROOT_CMD { root } else { cli.chosen(matches, root) }
+    let name = matches.spec.command_name(root)
+    let verb = matches.spec.command_name(child)
+    let machine = flag(matches, root, "json") || flag(matches, child, "json") || flag(matches, cli.ROOT_CMD, "list-candidates")
+    let install = flag(matches, root, "auto-install") || flag(matches, child, "auto-install")
+    if name == "dependencies" { return dependencies(matches, child, verb, machine, mode) }
+    if name == "self" || name == "upgrade" {
+        return self_update(machine, mode)
+    }
+    let verifying = name == "verify" || name == "track"
+    let query = if verifying { std.text.join(cli.texts(matches, child, "target"), " ").trim().clone() }
+        else { std.text.join(cli.texts(matches, cli.ROOT_CMD, "query"), " ").trim().clone() }
+    let options = try { settings(matches, if verifying { child } else { cli.ROOT_CMD })? } catch {
+        RunError { message } => return send_error(mode, machine, query, message),
+    }
+    if query.is_empty() {
+        if !verifying && !machine {
+            let response = try {
+                match move cli_command_kit.parse(app()?, ["--help"], mode,
+                    cli_command_kit.HelpOptions { width: cli_command_kit.terminal_width() }) {
+                    .Print { response } => response,
+                    _ => cli_command_kit.failure(mode, "target is required"),
+                }
+            } catch { _ => cli_command_kit.failure(mode, "target is required") }
+            return cli_command_kit.write(response) ?? 1
+        }
+        return send_error(mode, machine, query, "target is required")
+    }
+    let address = option(matches, cli.ROOT_CMD, "progress-target")
+    let socket = option(matches, cli.ROOT_CMD, "progress-socket")
+    if address.is_empty() && !socket.is_empty() {
+        address = if socket.contains("://") { socket.clone() } else { "unix://$socket" }
+    }
+    if address.is_empty() { address = std.sys.Env.var("FETCH_TRACK_PROGRESS_TARGET") ?? "" }
+    if verifying { address = "" }
+    let cancel = std.tasks.CancelSource.new()
+    let (reporter, to_stdout, job_id) = try { open_progress(address, option(matches, cli.ROOT_CMD, "job-id"), cancel)? } catch {
+        RunError { message } => {
+            std.tasks.CancelSource.close(move cancel)
+            return send_error(mode, machine, query, message)
+        },
+    }
+    let progress = Progress { reporter: move reporter, job_id: move job_id, cancel: move cancel }
+    let (result, status) = try {
+        phase(mut progress, "dependencies", 1, "verifying dependencies", options.verbose)?
+        let tools = load_tools(install)?
+        if verifying {
+            let (report, radio) = verify_target(tools, options, query, mut progress)?
+            (ExecutionResult { target: query.clone(), verification: .Some(move report) },
+                if radio && !machine && mode == .Human { 2u8 } else { 0u8 })
+        } else {
+            (acquire(tools, options, query, mut progress)?, 0u8)
+        }
+    } catch {
+        RunError { message } => (ExecutionResult { target: query.clone(), status: "error", error: move message }, 1u8),
+        std.sys.IoError { kind, path } => (ExecutionResult { target: query.clone(), status: "error", error: "$path: ${kind.message()}" }, 1u8),
+        audio_metadata.Error.Invalid { message } | audio_metadata.Error.Tool { message } | audio_metadata.Error.Provider { message } =>
+            (ExecutionResult { target: query.clone(), status: "error", error: move message }, 1u8),
+        audio_metadata.Error.Collision { path } => (ExecutionResult { target: query.clone(), status: "error", error: "output already exists: $path" }, 1u8),
+        audio_metadata.Error.Cancelled => (ExecutionResult { target: query.clone(), status: "error", error: "cancelled" }, 1u8),
+        audio_metadata.Error.NoMatch => (ExecutionResult { target: query.clone(), status: "error", error: "no audio match" }, 1u8),
+        err => (ExecutionResult { target: query.clone(), status: "error", error: "$err" }, 1u8),
+    }
+    if !result.error.is_empty() {
+        let phase_name = progress.phase.clone()
+        try { emit(mut progress, Event { kind: "error", phase: move phase_name, error: result.error.clone() })? } catch {
+            RunError { message } => std.sys.Stdio.eprintln(message),
+        }
+    }
+    let closed = try { cli_event_stream.Reporter.close(move progress.reporter)?; true } catch { _ => false }
+    std.tasks.CancelSource.close(move progress.cancel)
+    if !result.error.is_empty() { return send_error(mode, machine, query, result.error) }
+    let output = if machine { "${std.json.encode(result)}\n" } else if to_stdout { "" } else { render(result, mode) }
+    try { std.sys.Stdio.write_out_no_sigpipe(output)? } catch { _ => return 1 }
+    if closed { status } else { 1 }
+}
+
+priv fn render(result: ExecutionResult, mode: cli_command_kit.Mode) -> str needs { std.sys.Env } {
+    let target = cli_command_kit.display_message(result.target)
+    let path = cli_command_kit.display_message(result.output_file)
+    let output = if mode == .Agent { "target: $target\nstatus: ${result.status}\n" } else { "$target\n" }
+    if !path.is_empty() { output.push(if mode == .Agent { "output_file: $path\n" } else { "Saved: $path\n" }) }
+    if result.verification is .Some(report) {
+        output.push("${report.codec}, ${report.duration_seconds}s, ${report.bandwidth_hz} Hz, ${report.bandwidth_rating}\n")
+        output.push("${report.status}\n")
+    }
+    move output
+}
+
+priv fn choose(candidates: Vec<Candidate>) -> u64 needs { std.sys.Stdio } fails { RunError, std.sys.IoError } {
+    if !std.sys.Stdio.is_tty(0) { fail error("interactive selection requires a terminal") }
+    for i in 0u64..candidates.len() {
+        std.sys.Stdio.eprintln("${i + 1}. ${candidates[i].title} [${candidates[i].source}]")
+    }
+    std.sys.Stdio.eprintln("Select a candidate by number:")
+    let input = std.bytes.Bytes.new()
+    let _ = std.sys.Stdio.read_in_max(mut input, 128)?
+    let number = try { std.num.parse_u64(std.text.from_utf8_lossy(input.view_of()).trim())? } catch { _ => 0 }
+    if number == 0 || number > candidates.len() { fail error("invalid candidate selection") }
+    number - 1
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, cli_event_stream.DescriptorSys } {
+        entry()
+    }
+}
+
+priv fn entry() -> u8
+    needs {
+        std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
+        std.sys.Dns, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks
+    } {
+    let mode = cli_command_kit.mode_from_env()
+    let options = cli_command_kit.HelpOptions { width: cli_command_kit.terminal_width() }
+    let response = try {
+        match move cli_command_kit.parse(app()?, std.os.args(), mode, options) {
+            .Print { response } => response,
+            .Domain { matches } => return domain(matches, mode),
+            .InstallSkill { source, cli_name, target } => cli_command_kit.install_response(source, cli_name, target, mode),
+        }
+    } catch {
+        cli_command_kit.SetupError { message } => cli_command_kit.failure(mode, message),
+    }
+    cli_command_kit.write(response) ?? 1
+}

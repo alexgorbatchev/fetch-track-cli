@@ -1,0 +1,28 @@
+set shell := ["sh", "-eu", "-c"]
+
+[default]
+default:
+    @just --list
+setup:
+    blood pkg lock
+
+build:
+    mkdir -p bin
+    blood --frozen build -o bin/fetch-track
+
+typecheck:
+    blood --frozen check
+
+lint:
+    blood --frozen lint
+
+test: build
+    bash tests/cli-smoke.sh ./bin/fetch-track
+
+check: typecheck lint test
+
+run *args: build
+    ./bin/fetch-track {{ args }}
+
+run-ai *args: build
+    AGENT=1 ./bin/fetch-track {{ args }}

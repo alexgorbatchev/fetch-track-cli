@@ -1,0 +1,219 @@
+namespace fetch_track_cli
+
+priv const FRAME_SIZE: u64 = 8192
+priv const BAND_HZ: u64 = 50
+priv const TAU: f64 = 6.283185307179586
+
+priv fn median(values: [f64]) -> f64 {
+    let ordered = values.to_vec()
+    ordered.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    ordered[ordered.len() / 2]
+}
+
+priv fn bands(samples: [f32], rate: u64) -> Vec<f64> {
+    let count = rate / 2 / BAND_HZ
+    let power: Vec<f64> = []
+    let real: Vec<f64> = []
+    let imag: Vec<f64> = []
+    for i in 0u64..FRAME_SIZE {
+        real.push(0.0)
+        imag.push(0.0)
+        if i < FRAME_SIZE / 2 { power.push(0.0) }
+    }
+    let reversed: Vec<u64> = []
+    for i in 0u64..FRAME_SIZE {
+        let index = 0u64
+        for bit in 0u64..13 { index = (index << 1) | ((i >> bit) & 1) }
+        reversed.push(index)
+    }
+    let rotation: Vec<(f64, f64)> = []
+    for i in 0u64..(FRAME_SIZE / 2) {
+        let (sin, cos) = std.f64.sin_cos(-TAU * i.to_f64() / FRAME_SIZE.to_f64())
+        rotation.push((cos, sin))
+    }
+    let window: Vec<f64> = []
+    let size = std.num.min(samples.len(), FRAME_SIZE)
+    for i in 0u64..size {
+        let angle = TAU * i.to_f64() / size.to_f64()
+        window.push(0.35875 - 0.48829 * std.f64.cos(angle)
+            + 0.14128 * std.f64.cos(2.0 * angle) - 0.01168 * std.f64.cos(3.0 * angle))
+    }
+    let last = samples.len() - size
+    let frames = 0u64
+    let start = 0u64
+    while start <= last {
+        for i in 0u64..FRAME_SIZE {
+            real[reversed[i]] = if i < size { samples[start + i].to_f64() * window[i] } else { 0.0 }
+            imag[i] = 0.0
+        }
+        let span = 2u64
+        while span <= FRAME_SIZE {
+            let half = span / 2
+            let block = 0u64
+            while block < FRAME_SIZE {
+                for i in 0u64..half {
+                    let (cos, sin) = rotation[i * (FRAME_SIZE / span)]
+                    let left = block + i
+                    let right = left + half
+                    let x = real[right] * cos - imag[right] * sin
+                    let y = real[right] * sin + imag[right] * cos
+                    real[right] = real[left] - x
+                    imag[right] = imag[left] - y
+                    real[left] += x
+                    imag[left] += y
+                }
+                block += span
+            }
+            span *= 2
+        }
+        for i in 0u64..power.len() { power[i] += real[i] * real[i] + imag[i] * imag[i] }
+        frames += 1
+        start += FRAME_SIZE / 2
+    }
+    let sums: Vec<f64> = []
+    let bins: Vec<u64> = []
+    for _ in 0u64..count { sums.push(0.0); bins.push(0) }
+    for i in 0u64..power.len() {
+        let band = i * rate / FRAME_SIZE / BAND_HZ
+        if band >= count { break }
+        sums[band] += power[i]
+        bins[band] += 1
+    }
+    let levels: Vec<f64> = []
+    for i in 0u64..count {
+        levels.push(10.0 * std.f64.log10(sums[i] / frames.to_f64() / std.num.max(1u64, bins[i]).to_f64() + 1.0e-30))
+    }
+    move levels
+}
+
+priv fn average_band(levels: [f64], low_hz: f64, high_hz: f64) -> f64 {
+    let low = std.num.min((low_hz / BAND_HZ.to_f64()).to_u64(), levels.len() - 1)
+    let high = std.num.min(std.num.max(low + 1, (high_hz / BAND_HZ.to_f64()).to_u64()), levels.len())
+    median(levels[low..high])
+}
+
+priv fn cutoff(samples: [f32], rate: u64) -> u32 {
+    let levels = bands(samples, rate)
+    if levels.is_empty() { return 0 }
+    let loudest = -300.0
+    for level in levels { loudest = std.num.max(loudest, level) }
+    if loudest <= -300.0 { return 0 }
+    let top = std.num.min(rate.to_f64() / 2.0, 22_000.0)
+    let reference = average_band(levels[..], top * 10.0 / 22.0, top * 14.0 / 22.0)
+    let program = average_band(levels[..], top / 22.0, top * 4.0 / 22.0)
+    let threshold = std.num.max(std.num.max(reference - 25.0, program - 70.0), loudest - 120.0)
+    let band = levels.len()
+    while band > 0 {
+        let index = band - 1
+        let lo = if index < 4 { 0u64 } else { index - 4 }
+        let hi = std.num.min(index + 5, levels.len())
+        if median(levels[lo..hi]) >= threshold {
+            return std.num.min((band * BAND_HZ + 50) / 100, rate / 200).to_u32() * 100
+        }
+        band -= 1
+    }
+    0
+}
+
+priv fn radio_edit(title: str) -> bool {
+    let name = std.text.lower(title)
+    for marker in ["radio edit", "short edit", "radio version", "single edit", "short version", "tiktok edit"] {
+        if name.contains(marker) { return true }
+    }
+    false
+}
+
+priv fn decibels(amplitude: f64) -> f64 { 20.0 * std.f64.log10(amplitude + 1.0e-9) }
+
+priv fn opus_bitrate(tools: Tools, path: str, duration: f64) -> u32
+    needs { std.sys.Process } fails { RunError, std.sys.IoError } {
+    let bytes = command_output(tools.media.ffprobe, ["-v", "error", "-protocol_whitelist", "file,pipe", "-select_streams", "a:0",
+        "-show_entries", "packet=size,duration_time", "-of", "compact=p=0", "file:$path"], 60, 32 * 1024 * 1024)?
+    let bits = 0u64
+    let seconds = 0.0
+    for line in std.text.from_utf8_lossy(bytes).split("\n") {
+        for field in line.split("|") {
+            if field.starts_with("size=") {
+                bits += (try { std.num.parse_u64(field[5..])? } catch { _ => 0 }) * 8
+            } else if field.starts_with("duration_time=") {
+                let length = try { std.num.parse_f64(field[14..])? } catch { _ => 0.0 }
+                if std.f64.is_finite(length) && length > 0.0 { seconds += length }
+            }
+        }
+    }
+    if seconds <= 0.0 { seconds = duration }
+    if seconds <= 0.0 { 0 } else { std.f64.round(bits.to_f64() / seconds).to_u32() }
+}
+
+priv fn verify_file(tools: Tools, path: str, minimum: u32) -> (Verification, bool)
+    needs { std.sys.Process } fails { RunError, std.sys.IoError, audio_metadata.Error } {
+    let info = audio_metadata.inspect(tools.media, path, audio_metadata.CancellationToken {})?
+    let rate = std.num.min(48_000u32, info.sample_rate_hz).to_u64()
+    if rate < 2 { fail error("no audio stream with a sample rate") }
+    let seek = if info.duration_seconds < 35.0 { "0" } else { "30" }
+    let bytes = command_output(tools.media.ffmpeg, ["-nostdin", "-v", "error", "-ss", seek,
+        "-protocol_whitelist", "file,pipe", "-i", "file:$path", "-map", "0:a:0", "-t", "60",
+        "-ac", "1", "-ar", "$rate", "-f", "f32le", "pipe:1"], 30, 60 * rate * 4 + 65536)?
+    if bytes.len() < 16 || bytes.len() % 4 != 0 { fail error("invalid or empty PCM samples") }
+    let samples: Vec<f32> = []
+    for i in 0u64..(bytes.len() / 4) {
+        let j = i * 4
+        let word = bytes[j].to_u32() | (bytes[j + 1].to_u32() << 8)
+            | (bytes[j + 2].to_u32() << 16) | (bytes[j + 3].to_u32() << 24)
+        let sample = std.f32.from_bits(word)
+        if !std.f32.is_finite(sample) { fail error("invalid PCM sample") }
+        samples.push(sample)
+    }
+    let dynamics = std.num.min(samples.len(), 30 * rate)
+    let peak = 0.0
+    let square = 0.0
+    for i in 0u64..dynamics {
+        let value = samples[i].to_f64()
+        peak = std.num.max(peak, std.f64.abs(value))
+        square += value * value
+    }
+    let bandwidth = cutoff(samples[..], rate)
+    let rms = decibels(std.f64.sqrt(square / dynamics.to_f64()))
+    let bitrate = if info.codec == "opus" { opus_bitrate(tools, path, info.duration_seconds)? } else { info.bit_rate_kbps * 1000 }
+    let rating = if bandwidth >= 19000 { "High Fidelity (>=19 kHz)" }
+        else if bandwidth >= 16000 { "Reduced Bandwidth (16-19 kHz)" } else { "Low Quality / Transcoded (<16 kHz)" }
+    let floor = if info.codec == "opus" && minimum >= 19000 { 145_000u32 } else { 0u32 }
+    let reasons: Vec<str> = []
+    let descriptions: Vec<str> = []
+    if bandwidth < minimum {
+        reasons.push("bandwidth_below_minimum")
+        descriptions.push("frequency cutoff ${bandwidth.to_f64() / 1000.0} kHz is below the ${minimum.to_f64() / 1000.0} kHz minimum")
+    }
+    if bitrate < floor {
+        reasons.push("bitrate_below_minimum")
+        descriptions.push("Opus average bitrate ${bitrate.to_f64() / 1000.0} kbps is below 145 kbps")
+    }
+    let title = if info.title.is_empty() { file_stem(path) } else { info.title.clone() }
+    let radio = radio_edit(title)
+    let meets = reasons.is_empty()
+    let status = if !meets {
+        let details = std.text.join(descriptions, "; ")
+        if radio { "STATUS: Low audio quality detected ($details) and is a radio edit." }
+        else { "STATUS: Low audio quality detected ($details)." }
+    } else if radio { "STATUS: Downloaded track is a radio edit." }
+    else if bandwidth < 19000 || (info.codec == "opus" && bitrate < 145000) { "STATUS: Standard fidelity audio suitable for mixing." }
+    else { "STATUS: High fidelity audio suitable for mixing." }
+    (Verification {
+        duration_seconds: info.duration_seconds, codec: move info.codec, bitrate_bps: bitrate,
+        bandwidth_hz: bandwidth, bandwidth_rating: move rating, min_bandwidth_hz: minimum, min_bitrate_bps: floor,
+        meets_minimum: meets, low_quality_reasons: move reasons, peak_dbfs: std.f64.round(decibels(peak) * 100.0) / 100.0,
+        rms_dbfs: std.f64.round(rms * 100.0) / 100.0, gain_offset_db: std.f64.round((-12.0 - rms) * 10.0) / 10.0,
+        status: move status,
+    }, radio)
+}
+
+priv fn verify_target(tools: Tools, options: Settings, target: str, mut progress: Progress) -> (Verification, bool)
+    needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks }
+    fails { RunError, std.sys.IoError, audio_metadata.Error } {
+    let url = source_url(target)
+    if url.is_empty() { return verify_file(tools, target, options.minimum)? }
+    let stage = std.r#test.TempDir.new_in(".", "fetch-track-verify")?
+    defer std.r#test.TempDir.close_quiet(move stage)
+    let path = download(tools, options, url, std.sys.Fs.resolve(stage.path())?, mut progress)?
+    verify_file(tools, path, options.minimum)?
+}

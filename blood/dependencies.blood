@@ -1,0 +1,126 @@
+namespace fetch_track_cli
+
+priv fn required() -> Vec<cli_deps.Dependency> {
+    [
+        cli_deps.Dependency { name: "yt-dlp", minimum: "2024.08.01" },
+        cli_deps.Dependency { name: "ffmpeg", minimum: "4.4", version_args: ["-version"] },
+        cli_deps.Dependency { name: "ffprobe", minimum: "4.4", version_args: ["-version"] },
+    ]
+}
+
+priv fn install_tool(dep: cli_deps.Dependency, directory: str) -> cli_deps.Report
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env }
+    fails { cli_deps.Error, std.sys.IoError } {
+    let configured = dep.clone()
+    configured.installer = if dep.name == "yt-dlp" {
+        let channel = cli_deps.Channel { owner: "yt-dlp", repository: "yt-dlp" }
+        let tag = cli_deps.latest_tag(channel)?
+        .Release(cli_deps.yt_dlp_release(channel, tag, cli_deps.host_platform()?))
+    } else { .Package { name: "ffmpeg" } }
+    cli_deps.install(configured, directory, .AllowInstall)?
+}
+
+priv fn load_tools(auto_install: bool) -> Tools
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env }
+    fails { RunError, cli_deps.Error, std.sys.IoError } {
+    let directory = cli_deps.managed_bin_dir("fetch-track")?
+    let paths: Vec<str> = []
+    for dep in required() {
+        let report = cli_deps.verify(dep, directory)?
+        if !report.satisfied() && auto_install { report = install_tool(dep, directory)? }
+        if !report.satisfied() { fail error("${dep.name} ${dep.minimum} or newer is required; run fetch-track dependencies install ${dep.name}") }
+        paths.push(report.path ?? "")
+    }
+    Tools { yt: paths[0].clone(), media: audio_metadata.Tools {
+        ffmpeg: paths[1].clone(), ffprobe: paths[2].clone(), curl: std.sys.which("curl", .BinaryOnly) ?? "curl",
+    } }
+}
+
+@derive(std.Json)
+priv struct DependencyRecord {
+    name: str
+    @std.Json(rename: "minVersion")
+    minimum: str
+    @std.Json(rename: "detectedVersion")
+    detected: str
+    installed: bool
+    satisfied: bool
+}
+
+@derive(std.Json)
+priv struct DependencyOutcome {
+    status: str = "ok"
+    dependencies: Vec<DependencyRecord> = []
+    changed: Vec<str> = []
+    @std.Json(omit_empty)
+    error: str = ""
+}
+
+priv fn dependencies(matches: cli.Matches, cmd: cli.CmdId, verb: str, machine: bool, mode: cli_command_kit.Mode) -> u8
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let outcome = try {
+        let result = DependencyOutcome {}
+        let directory = cli_deps.managed_bin_dir("fetch-track")?
+        let tools = required()
+        let names = cli.texts(matches, cmd, "names")
+        if verb == "install" || verb == "update" {
+            for dep in tools {
+                let explicit = names.contains(dep.name)
+                if !explicit && !names.is_empty() { continue }
+                if verb == "install" && !explicit && cli_deps.verify(dep, directory)?.satisfied() { continue }
+                let report: Option<cli_deps.Report> = try { .Some(install_tool(dep, directory)?) } catch {
+                    std.sys.IoError { kind, .. } => {
+                        if result.error.is_empty() { result.error = "${dep.name}: ${kind.message()}" }
+                        .None
+                    },
+                    err => {
+                        if result.error.is_empty() { result.error = "${dep.name}: $err" }
+                        .None
+                    },
+                }
+                if report.is_some() { result.changed.push(dep.name.clone()) }
+            }
+        }
+        for dep in tools {
+            let report = cli_deps.verify(dep, directory)?
+            if !report.satisfied() && result.error.is_empty() { result.error = "required dependencies are missing or outdated" }
+            result.dependencies.push(DependencyRecord {
+                name: report.name.clone(), minimum: report.minimum.clone(), detected: (report.version ?? "").clone(),
+                installed: report.path.is_some(), satisfied: report.satisfied(),
+            })
+        }
+        if !result.error.is_empty() { result.status = "error" }
+        move result
+    } catch {
+        err => DependencyOutcome { status: "error", error: "$err" },
+    }
+    if machine {
+        try { std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(outcome)}\n")? } catch { _ => return 1 }
+    } else {
+        let output = ""
+        for record in outcome.dependencies {
+            let status = if record.satisfied { "OK" } else if record.installed { "FAIL" } else { "MISSING" }
+            let version = if record.detected.is_empty() { "unknown" } else { record.detected.clone() }
+            output.push("${record.name}: $status (version $version, min ${record.minimum})\n")
+        }
+        try { std.sys.Stdio.write_out_no_sigpipe(output)? } catch { _ => return 1 }
+    }
+    if outcome.error.is_empty() { return 0 }
+    cli_command_kit.write(cli_command_kit.failure(mode, outcome.error)) ?? 1
+}
+
+@derive(std.Json)
+priv struct UpdateOutcome {
+    status: str
+    version: str
+    error: str
+}
+
+priv fn self_update(machine: bool, mode: cli_command_kit.Mode) -> u8 needs { std.sys.Stdio, std.sys.Env } {
+    let message = "Self-update requires a published Blood release of fetch-track."
+    if machine {
+        let result = UpdateOutcome { status: "error", version: VERSION, error: message.clone() }
+        let _ = std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(result)}\n") ?? ()
+    }
+    cli_command_kit.write(cli_command_kit.failure(mode, message)) ?? 1
+}

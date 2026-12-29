@@ -1,0 +1,140 @@
+namespace fetch_track_cli
+
+priv struct RunError { message: str }
+
+@derive(std.Json)
+priv struct Candidate {
+    id: str = ""
+    title: str = ""
+    duration: f64 = 0.0
+    source: str = ""
+    @std.Json(omit_empty)
+    uploader: str = ""
+    @std.Json(omit_empty)
+    channel: str = ""
+    @std.Json(rename: "webpage_url")
+    url: str
+    score: i64 = 0
+    @std.Json(omit_empty)
+    score_reason: str = ""
+}
+
+@derive(std.Json)
+priv struct EventCandidate {
+    id: str
+    title: str
+    source: str
+    duration_seconds: f64
+    score: i64
+    url: str
+}
+
+priv fn event_candidate(c: Candidate) -> EventCandidate {
+    EventCandidate {
+        id: c.id.clone(), title: c.title.clone(), source: c.source.clone(),
+        duration_seconds: c.duration, score: c.score, url: c.url.clone(),
+    }
+}
+
+@derive(std.Json)
+priv struct Artifact {
+    @std.Json(omit_empty)
+    source: str = ""
+    path: str
+    @std.Json(omit_empty)
+    title: str = ""
+    @std.Json(omit_empty)
+    artist: str = ""
+    @std.Json(omit_empty)
+    album: str = ""
+    @std.Json(omit_empty)
+    release_year: str = ""
+    duration_seconds: f64 = 0.0
+    bandwidth_hz: u32 = 0
+    @std.Json(omit_empty)
+    bandwidth_rating: str = ""
+    suggested_gain_db: f64 = 0.0
+    @std.Json(omit_empty)
+    status: str = ""
+    @std.Json(omit_empty)
+    codec: str = ""
+    bitrate_bps: u32 = 0
+    @std.Json(omit_empty)
+    meets_minimum: Option<bool> = .None
+    @std.Json(omit_empty)
+    low_quality_reasons: Vec<str> = []
+}
+
+@derive(std.Json)
+priv struct Verification {
+    duration_seconds: f64
+    codec: str
+    bitrate_bps: u32
+    bandwidth_hz: u32
+    bandwidth_rating: str
+    min_bandwidth_hz: u32
+    min_bitrate_bps: u32 = 0
+    meets_minimum: bool
+    low_quality_reasons: Vec<str>
+    peak_dbfs: f64
+    rms_dbfs: f64
+    gain_offset_db: f64
+    status: str
+}
+
+@derive(std.Json)
+priv struct ResultMetadata {
+    @std.Json(omit_empty)
+    title: str = ""
+    @std.Json(omit_empty)
+    artist: str = ""
+    @std.Json(omit_empty)
+    album: str = ""
+    @std.Json(omit_empty)
+    year: str = ""
+    @std.Json(omit_empty)
+    source: str = ""
+    @std.Json(omit_empty)
+    cover_art_url: str = ""
+}
+
+@derive(std.Json)
+priv struct ExecutionResult {
+    target: str
+    status: str = "success"
+    @std.Json(omit_empty)
+    error: str = ""
+    candidate_count: u64 = 0
+    @std.Json(omit_empty)
+    candidates: Vec<Candidate> = []
+    @std.Json(omit_empty)
+    selected_candidate: Option<Candidate> = .None
+    @std.Json(omit_empty)
+    output_file: str = ""
+    @std.Json(omit_empty)
+    verification: Option<Verification> = .None
+    @std.Json(omit_empty)
+    metadata: Option<ResultMetadata> = .None
+}
+
+priv struct Settings {
+    out_dir: str
+    sources: Vec<str>
+    skip_verify: bool
+    skip_metadata: bool
+    no_cache: bool
+    list_candidates: bool
+    interactive: bool
+    confirm_fingerprint: bool
+    candidate_url: str
+    minimum: u32
+    runtime: str
+    verbose: bool
+}
+
+priv struct Tools {
+    yt: str
+    media: audio_metadata.Tools
+}
+
+priv fn error(message: str) -> RunError { RunError { message: message.clone() } }

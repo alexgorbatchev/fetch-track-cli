@@ -1,0 +1,224 @@
+namespace fetch_track_cli
+
+@derive(std.Json)
+priv struct Extracted {
+    id: str = ""
+    title: str = ""
+    artist: str = ""
+    duration: Option<f64> = .None
+    uploader: str = ""
+    channel: str = ""
+    webpage_url: str = ""
+    url: str = ""
+    policy: str = ""
+    monetization_model: str = ""
+}
+
+priv fn command_output(program: str, args: [str], seconds: u64, max_bytes: u64) -> Vec<u8>
+    needs { std.sys.Process } fails { RunError, std.sys.IoError } {
+    let command = std.sys.command(program)
+    command.args = args.to_vec()
+    command.timeout_ns = seconds * 1_000_000_000
+    let output = std.sys.run_bytes(command, max_bytes)?
+    let label = try { std.path.file_name(program)? } catch { _ => program.clone() }
+    if output.timed_out { fail error("$label timed out after $seconds seconds") }
+    if output.truncated { fail error("$label exceeded its output limit") }
+    if output.spawn.is_some() || !(output.status is .Code { code: 0 }) {
+        let detail = std.text.from_utf8_lossy(output.stderr).trim().clone()
+        fail error(if detail.is_empty() { "$label failed" } else { move detail })
+    }
+    move output.stdout
+}
+
+priv fn split_query(query: str) -> (str, str) {
+    let pieces = query.split(" - ")
+    if pieces.len() < 2 { return ("", query.trim().clone()) }
+    let artist = pieces.get_cloned(0) ?? ""
+    (artist.trim().clone(), std.text.join(pieces[1..].to_vec(), " - ").trim().clone())
+}
+
+priv fn http_url(raw: str) -> bool {
+    let parsed = try { std.url.parse(raw)? } catch { _ => return false }
+    (parsed.scheme == "https" || parsed.scheme == "http")
+        && !parsed.host.is_empty() && parsed.userinfo.is_empty()
+}
+
+priv fn source_url(raw: str) -> str {
+    if http_url(raw) { return raw.clone() }
+    let candidate = "https://$raw"
+    let parsed = try { std.url.parse(candidate)? } catch { _ => return "" }
+    if !parsed.userinfo.is_empty() { return "" }
+    for domain in ["youtube.com", "youtu.be", "soundcloud.com", "bandcamp.com", "mixcloud.com"] {
+        if parsed.host == domain || parsed.host.ends_with(".$domain") { return move candidate }
+    }
+    ""
+}
+
+priv fn yt_args(runtime: str, initial: [str], target: str) -> Vec<str>
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let args: Vec<str> = ["--ignore-config", "--no-playlist", "--no-warnings"]
+    for argument in initial { args.push(argument.clone()) }
+    if runtime == "none" {
+        args.push("--no-js-runtimes")
+    } else {
+        let engines: Vec<str> = if runtime == "auto" { ["deno", "node", "bun", "quickjs"] } else { [runtime.clone()] }
+        for name in engines {
+            let path = std.sys.which(name, .BinaryOnly)
+            if runtime != "auto" || path.is_some() {
+                args.push("--js-runtimes")
+                args.push(if path is .Some(executable) { "$name:$executable" } else { name.clone() })
+                break
+            }
+        }
+    }
+    args.push("--")
+    args.push(target.clone())
+    move args
+}
+
+priv fn cache(no_cache: bool) -> audio_metadata.Cache needs { std.sys.Env } {
+    if no_cache { return audio_metadata.Cache {} }
+    let root = std.sys.Env.var("XDG_CACHE_HOME") ?? ""
+    let home = std.sys.Env.var("HOME") ?? ""
+    if std.path.OsPath.from_str(root).is_absolute() { return audio_metadata.Cache { root: std.path.join(root, "fetch-track/blood") } }
+    if std.path.OsPath.from_str(home).is_absolute() { return audio_metadata.Cache { root: std.path.join(home, ".cache/fetch-track/blood") } }
+    audio_metadata.Cache {}
+}
+
+priv fn direct_candidate(tools: Tools, settings: Settings, url: str, store: audio_metadata.Cache) -> Candidate
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock }
+    fails { RunError, std.sys.IoError } {
+    if store.get_json("url_meta", url) is .Some(cached) {
+        let decoded: Option<Candidate> = try { .Some(std.json.decode(cached)?) } catch { _ => .None }
+        if decoded is .Some(candidate) { return candidate.clone() }
+    }
+    let args = yt_args(settings.runtime, ["--quiet", "--dump-single-json"], url)
+    let bytes = command_output(tools.yt, args[..], 30, 4 * 1024 * 1024)?
+    let item: Extracted = try { std.json.decode(std.text.from_utf8_lossy(bytes))? } catch {
+        _ => fail error("invalid yt-dlp URL metadata"),
+    }
+    let candidate = Candidate {
+        id: "direct_url", title: move item.title, uploader: if item.artist.is_empty() { move item.uploader } else { move item.artist },
+        duration: item.duration ?? 0.0, source: "direct_url", url: url.clone(),
+    }
+    let _ = (store.put_json("url_meta", url, std.json.encode(candidate), 1) ?? false)
+    move candidate
+}
+
+priv fn plausible(want: str, actual: str) -> bool {
+    let expected = audio_metadata.normalize(want)
+    let found = audio_metadata.normalize(actual)
+    if expected.is_empty() || found.contains(expected) { return true }
+    for word in expected.split(" ") {
+        if !word.is_empty() && found.contains(word) { return true }
+    }
+    false
+}
+
+priv fn score_candidate(mut item: Candidate, artist: str, title: str) {
+    let name = audio_metadata.normalize(item.title)
+    let wanted = audio_metadata.normalize(title)
+    let reasons: Vec<str> = []
+    if !wanted.is_empty() && name.contains(wanted) { item.score += 55; reasons.push("title match") }
+    if !artist.is_empty() && (name.contains(audio_metadata.normalize(artist)) || audio_metadata.artists_related(item.uploader, artist)) {
+        item.score += 35
+        reasons.push("artist match")
+    }
+    if name.contains("extended") || name.contains("original mix") {
+        item.score += 15
+        reasons.push("mix version")
+    }
+    if item.source == "direct_url" { item.score += 10 }
+    if item.duration >= 300.0 && item.duration <= 900.0 { item.score += 12 }
+    if item.duration < 150.0 || item.duration > 1200.0 { item.score -= 20 }
+    for keyword in ["radio edit", "tutorial", "reaction", "karaoke", "remake", "nightcore", "concert", "guitar cover", "piano cover"] {
+        if name.contains(keyword) && !wanted.contains(keyword) { item.score -= 30; reasons.push(keyword.clone()) }
+    }
+    item.score_reason = std.text.join(reasons, ", ")
+}
+
+priv fn search(tools: Tools, settings: Settings, query: str, artist: str, title: str,
+    store: audio_metadata.Cache) -> Vec<Candidate>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { RunError } {
+    let clean = std.text.lower(title).replace("(radio edit)", "").replace("(edit)", "").replace("(short mix)", "").replace("(single version)", "").trim().clone()
+    let phrases: Vec<str> = []
+    if !artist.is_empty() && !clean.is_empty() {
+        phrases.push("$artist $clean")
+        if !clean.contains("extended") { phrases.push("$artist $clean extended") }
+        phrases.push("$artist $clean official audio")
+    }
+    if !phrases.contains(query) { phrases.push(query.clone()) }
+    let candidates: Vec<Candidate> = []
+    let answered = false
+    let failure = ""
+    for source in settings.sources {
+        let prefix = match source {
+            "youtube" => "ytsearch8",
+            "soundcloud" => "scsearch8",
+            _ => "bcsearch8",
+        }
+        let key_parts: Vec<str> = [source.clone(), std.text.join(phrases, "\n")]
+        let key = std.json.encode(key_parts)
+        if store.get_json("searches", key) is .Some(cached) {
+            let decoded: Option<Vec<Candidate>> = try { .Some(std.json.decode(cached)?) } catch { _ => .None }
+            if decoded is .Some(items) {
+                for item in items { candidates.push(item.clone()) }
+                answered = true
+                continue
+            }
+        }
+        let found: Vec<Candidate> = []
+        let complete = true
+        for phrase in phrases {
+            let args = yt_args(settings.runtime, ["--flat-playlist", "--dump-json", "--quiet"], "$prefix:$phrase")
+            let output = try { command_output(tools.yt, args[..], 25, 8 * 1024 * 1024)? } catch {
+                RunError { message } => { failure = move message; complete = false; continue },
+                std.sys.IoError { kind, .. } => { failure = kind.message(); complete = false; continue },
+            }
+            answered = true
+            for line in std.text.from_utf8_lossy(output).split("\n") {
+                if line.trim().is_empty() { continue }
+                let item: Extracted = try { std.json.decode(line)? } catch { _ => { complete = false; continue } }
+                let duration = item.duration ?? 0.0
+                if duration <= 0.0 || duration > 3600.0 || item.title.is_empty() || !plausible(clean, item.title)
+                    || std.text.lower(item.policy) == "snip" || std.text.lower(item.monetization_model) == "sub_high_tier" {
+                    continue
+                }
+                let url = if !item.webpage_url.is_empty() { move item.webpage_url } else if http_url(item.url) {
+                    move item.url
+                } else if source == "youtube" && !item.id.is_empty() { "https://www.youtube.com/watch?v=${item.id}" } else { "" }
+                if http_url(url) {
+                    found.push(Candidate { id: move item.id, title: move item.title, duration, source: source.clone(),
+                        uploader: move item.uploader, channel: move item.channel, url: move url })
+                }
+            }
+        }
+        if complete { let _ = (store.put_json("searches", key, std.json.encode(found), 1) ?? false) }
+        for item in found { candidates.push(item.clone()) }
+    }
+    if !answered && !failure.is_empty() { fail error(failure) }
+    move candidates
+}
+
+priv fn rank(items: Vec<Candidate>, artist: str, title: str) -> Vec<Candidate> {
+    let urls: Set<str> = Set.new()
+    let ids: Set<str> = Set.new()
+    let names: Set<str> = Set.new()
+    let ranked: Vec<Candidate> = []
+    for raw in items {
+        let id = "${raw.source}:${raw.id}"
+        let name_parts: Vec<str> = [raw.source.clone(), audio_metadata.normalize(raw.title),
+            audio_metadata.normalize(raw.uploader), "${raw.duration.to_u64()}"]
+        let name = std.json.encode(name_parts)
+        if urls.contains(raw.url) || (!raw.id.is_empty() && ids.contains(id)) || names.contains(name) { continue }
+        let _ = urls.insert(raw.url.clone())
+        if !raw.id.is_empty() { let _ = ids.insert(move id) }
+        let _ = names.insert(move name)
+        let item = raw.clone()
+        score_candidate(mut item, artist, title)
+        ranked.push(move item)
+    }
+    ranked.sort_by(|a, b| if a.score > b.score { .Less } else if a.score < b.score { .Greater }
+        else if a.url < b.url { .Less } else if a.url > b.url { .Greater } else { .Equal })
+    move ranked
+}

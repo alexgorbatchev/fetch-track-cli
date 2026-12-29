@@ -1,0 +1,99 @@
+namespace fetch_track_cli
+
+@derive(std.Json)
+priv struct Event {
+    job_id: str = ""
+    sequence: u64 = 0
+    timestamp: str = ""
+    @std.Json(rename: "type")
+    kind: str
+    phase: str
+    percent: f64 = 0.0
+    @std.Json(omit_empty)
+    subphase: str = ""
+    @std.Json(omit_empty)
+    step: Option<u64> = .None
+    @std.Json(omit_empty)
+    total_steps: Option<u64> = .None
+    @std.Json(omit_empty)
+    message: str = ""
+    @std.Json(omit_empty)
+    candidate: Option<EventCandidate> = .None
+    @std.Json(omit_empty)
+    result: Option<Artifact> = .None
+    @std.Json(omit_empty)
+    metadata: Option<EventMetadata> = .None
+    @std.Json(omit_empty)
+    error: str = ""
+}
+
+@derive(std.Json)
+priv struct EventMetadata {
+    title: str
+    artist: str
+    @std.Json(omit_empty)
+    album: str
+    @std.Json(omit_empty)
+    genre: str
+    @std.Json(omit_empty)
+    release_date: str
+    @std.Json(omit_empty)
+    release_year: str
+    @std.Json(omit_empty)
+    cover_art_url: str
+    @std.Json(omit_empty)
+    source: str
+}
+
+priv struct Progress {
+    reporter: cli_event_stream.Reporter
+    job_id: str
+    cancel: std.tasks.CancelSource
+    sequence: u64 = 0
+    phase: str = "dependencies"
+    percent: f64 = 0.0
+}
+
+priv fn open_progress(address: str, job_id: str, cancel: std.tasks.CancelSource) -> (cli_event_stream.Reporter, bool, str)
+    needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Net, std.sys.Dns, std.sys.Random, std.tasks.Tasks }
+    fails { RunError } {
+    if address.is_empty() { return (cli_event_stream.Reporter.inactive(), false, "") }
+    try {
+        let target = cli_event_stream.Target.parse(address)?
+        let to_stdout = target == .Stdout
+        let id = if job_id.is_empty() { std.enc.hex_str(std.sys.Random.bytes(16)?) } else { job_id.clone() }
+        let reporter = cli_event_stream.Reporter.connect(target, cancel)?
+        (move reporter, to_stdout, move id)
+    } catch {
+        cli_event_stream.InvalidTarget { .. } => fail error("invalid progress destination: $address"),
+        std.sys.IoError { kind, .. } => fail error("could not open progress stream: ${kind.message()}"),
+        _ => fail error("could not open progress stream"),
+    }
+}
+
+priv fn emit(mut progress: Progress, move event: Event)
+    needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.tasks.Tasks }
+    fails { RunError } {
+    if progress.job_id.is_empty() { return }
+    event.job_id = progress.job_id.clone()
+    event.sequence = progress.sequence + 1
+    event.timestamp = std.time.format_rfc3339(std.sys.Clock.wall())
+    event.percent = std.num.max(event.percent, progress.percent)
+    try { progress.reporter.emit(event, progress.cancel)? } catch {
+        std.sys.IoError { kind, .. } => fail error("could not write progress event: ${kind.message()}"),
+        _ => fail error("could not write progress event"),
+    }
+    progress.sequence = event.sequence
+    progress.percent = event.percent
+    if event.kind == "phase_start" { progress.phase = move event.phase }
+}
+
+priv fn phase(mut progress: Progress, name: str, step: u64, message: str, verbose: bool)
+    needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks }
+    fails { RunError } {
+    if verbose { std.sys.Stdio.eprintln(message) }
+    emit(mut progress, Event {
+        kind: "phase_start", phase: name.clone(), step: .Some(step), total_steps: .Some(5),
+        message: message.clone(), percent: (step - 1).to_f64() * 20.0,
+    })?
+}

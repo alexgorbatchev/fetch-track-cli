@@ -1,4 +1,5 @@
 mod audio_metadata 'crates/audio-metadata/justfile'
+mod blood 'blood/justfile'
 mod cli_event_stream 'crates/cli-event-stream/justfile'
 
 default:
