@@ -134,9 +134,9 @@ priv fn opus_bitrate(tools: Tools, path: str, duration: f64) -> u32
     for line in std.text.from_utf8_lossy(bytes).split("\n") {
         for field in line.split("|") {
             if field.starts_with("size=") {
-                bits += (try { std.num.parse_u64(field[5..])? } catch { _ => 0 }) * 8
+                bits += (try { std.num.parse_u64(field[5..])? } catch { std.Malformed {} | std.Overflow {} => 0 }) * 8
             } else if field.starts_with("duration_time=") {
-                let length = try { std.num.parse_f64(field[14..])? } catch { _ => 0.0 }
+                let length = try { std.num.parse_f64(field[14..])? } catch { std.Malformed {} => 0.0 }
                 if std.f64.is_finite(length) && length > 0.0 { seconds += length }
             }
         }
@@ -174,7 +174,14 @@ priv fn verify_file(tools: Tools, path: str, minimum: u32) -> (Verification, boo
     }
     let bandwidth = cutoff(samples[..], rate)
     let rms = decibels(std.f64.sqrt(square / dynamics.to_f64()))
-    let bitrate = if info.codec == "opus" { opus_bitrate(tools, path, info.duration_seconds)? } else { info.bit_rate_kbps * 1000 }
+    let bitrate = if info.codec == "opus" { opus_bitrate(tools, path, info.duration_seconds)? } else {
+        let bytes = command_output(tools.media.ffprobe, ["-v", "error", "-protocol_whitelist", "file,pipe",
+            "-select_streams", "a:0", "-show_entries", "stream=bit_rate", "-of", "csv=p=0", "file:$path"], 30, 4096)?
+        let parsed = try { std.num.parse_u64(std.text.from_utf8_lossy(bytes).trim())? } catch {
+            std.Malformed {} | std.Overflow {} => 0,
+        }
+        std.num.min(parsed, 4294967295u64).to_u32()
+    }
     let rating = if bandwidth >= 19000 { "High Fidelity (>=19 kHz)" }
         else if bandwidth >= 16000 { "Reduced Bandwidth (16-19 kHz)" } else { "Low Quality / Transcoded (<16 kHz)" }
     let floor = if info.codec == "opus" && minimum >= 19000 { 145_000u32 } else { 0u32 }
@@ -200,7 +207,7 @@ priv fn verify_file(tools: Tools, path: str, minimum: u32) -> (Verification, boo
     else { "STATUS: High fidelity audio suitable for mixing." }
     (Verification {
         duration_seconds: info.duration_seconds, codec: move info.codec, bitrate_bps: bitrate,
-        bandwidth_hz: bandwidth, bandwidth_rating: move rating, min_bandwidth_hz: minimum, min_bitrate_bps: floor,
+        bandwidth_hz: bandwidth, bandwidth_rating: move rating, min_bandwidth_hz: minimum, min_bitrate_bps: if floor == 0 { .None } else { .Some(floor) },
         meets_minimum: meets, low_quality_reasons: move reasons, peak_dbfs: std.f64.round(decibels(peak) * 100.0) / 100.0,
         rms_dbfs: std.f64.round(rms * 100.0) / 100.0, gain_offset_db: std.f64.round((-12.0 - rms) * 10.0) / 10.0,
         status: move status,
@@ -208,8 +215,8 @@ priv fn verify_file(tools: Tools, path: str, minimum: u32) -> (Verification, boo
 }
 
 priv fn verify_target(tools: Tools, options: Settings, target: str, mut progress: Progress) -> (Verification, bool)
-    needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks }
-    fails { RunError, std.sys.IoError, audio_metadata.Error } {
+    needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
+    fails { RunError, std.sys.IoError, audio_metadata.Error, Cancelled } {
     let url = source_url(target)
     if url.is_empty() { return verify_file(tools, target, options.minimum)? }
     let stage = std.r#test.TempDir.new_in(".", "fetch-track-verify")?

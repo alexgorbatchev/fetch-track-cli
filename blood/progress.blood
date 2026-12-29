@@ -79,7 +79,10 @@ priv fn emit(mut progress: Progress, move event: Event)
     event.sequence = progress.sequence + 1
     event.timestamp = std.time.format_rfc3339(std.sys.Clock.wall())
     event.percent = std.num.max(event.percent, progress.percent)
-    try { progress.reporter.emit(event, progress.cancel)? } catch {
+    try {
+        with_timeout(std.time.seconds(1)) { progress.reporter.emit(event, progress.cancel)? }
+    } catch {
+        std.tasks.Timeout {} => fail error("progress destination stopped reading"),
         std.sys.IoError { kind, .. } => fail error("could not write progress event: ${kind.message()}"),
         _ => fail error("could not write progress event"),
     }

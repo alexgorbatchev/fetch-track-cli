@@ -1,33 +1,21 @@
 namespace fetch_track_cli
 
 priv fn file_stem(path: str) -> str {
-    let name = try { std.path.file_name(path)? } catch { _ => path.clone() }
+    let name = try { std.path.file_name(path)? } catch { std.NotFound {} => path.clone() }
     let ext = std.path.extension_view(name) ?? ""
     if ext.is_empty() { name.clone() } else { name[..name.len() - ext.len() - 1].clone() }
 }
 
 priv fn download(tools: Tools, settings: Settings, url: str, stage: str, mut progress: Progress) -> str
-    needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks }
-    fails { RunError, std.sys.IoError, audio_metadata.Error } {
+    needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
+    fails { RunError, std.sys.IoError, audio_metadata.Error, Cancelled } {
     if !http_url(url) { fail error("expected an HTTP(S) download URL without credentials") }
     let template = std.path.join(stage, "%(title).180B.%(ext)s")
     let args = yt_args(settings.runtime, ["--no-overwrites", "-f", "bestaudio/best", "--embed-metadata",
         "--ffmpeg-location", tools.media.ffmpeg.clone(), "--progress", "--newline",
         "--progress-template", "download:__FETCH_PROGRESS__%(progress)j",
         "--print", "after_move:__FETCH_PATH__%(filepath)j", "-o", template], url)
-    let output = command_output(tools.yt, args[..], 300, 16 * 1024 * 1024)?
-    let path = ""
-    for line in std.text.from_utf8_lossy(output).split("\n") {
-        if line.starts_with("__FETCH_PATH__") {
-            path = try { std.json.decode(line[14..])? } catch { _ => fail error("invalid yt-dlp output path") }
-        } else if line.starts_with("__FETCH_PROGRESS__") {
-            let update: Transfer = try { std.json.decode(line[18..])? } catch { _ => continue }
-            let total = update.total_bytes ?? update.total_bytes_estimate ?? 0.0
-            let received = update.downloaded_bytes ?? 0.0
-            let percent = if total > 0.0 { 40.0 + std.num.min(1.0, std.num.max(0.0, received / total)) * 20.0 } else { 40.0 }
-            emit(mut progress, Event { kind: "progress", phase: "download", percent, message: update.status.clone() })?
-        }
-    }
+    let path = run_download(tools.yt, move args, mut progress)?
     if path.is_empty() { fail error("yt-dlp did not report its output path") }
     if std.sys.Fs.lstat(path)?.kind != .File { fail error("yt-dlp reported a non-regular output file") }
     let resolved = std.sys.Fs.resolve(path)?
@@ -67,8 +55,8 @@ priv fn resolver(tools: Tools, store: audio_metadata.Cache) -> audio_metadata.Re
 
 priv fn attempt(tools: Tools, settings: Settings, candidate: Candidate, stage: str, confirm: bool,
     wanted_artist: str, wanted_title: str, store: audio_metadata.Cache, mut progress: Progress) -> str
-    needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks }
-    fails { RunError, std.sys.IoError, audio_metadata.Error } {
+    needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Signals, std.sys.Stdio, std.sys.Random, std.tasks.Tasks }
+    fails { RunError, std.sys.IoError, audio_metadata.Error, Cancelled } {
     let path = download(tools, settings, candidate.url, stage, mut progress)?
     if confirm {
         let match_result = resolver(tools, store).identify(path, audio_metadata.CancellationToken {}, |_| true)?
@@ -151,8 +139,8 @@ priv fn enrich(tools: Tools, store: audio_metadata.Cache, settings: Settings, wa
 
 priv fn acquire(tools: Tools, settings: Settings, query: str, mut progress: Progress) -> ExecutionResult
     needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process,
-        std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
-    fails { RunError, std.sys.IoError } {
+        std.sys.ProcSys, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
+    fails { RunError, std.sys.IoError, Cancelled } {
     phase(mut progress, "search", 2, "searching sources", settings.verbose)?
     let store = cache(settings.no_cache)
     let url = source_url(query)
@@ -160,7 +148,7 @@ priv fn acquire(tools: Tools, settings: Settings, query: str, mut progress: Prog
     let candidates: Vec<Candidate> = []
     if !url.is_empty() {
         let direct = try { direct_candidate(tools, settings, url, store)? } catch {
-            _ => Candidate { url: url.clone(), source: "direct_url", title: query.clone() },
+            RunError { .. } | std.sys.IoError { .. } => Candidate { url: url.clone(), source: "direct_url", title: query.clone() },
         }
         if direct.id == "direct_url" {
             let (parsed_artist, parsed_title) = split_query(direct.title)
@@ -180,7 +168,7 @@ priv fn acquire(tools: Tools, settings: Settings, query: str, mut progress: Prog
     let ranked = rank(candidates, artist, title)
     if ranked.is_empty() { fail error("no matching candidate found") }
     if settings.list_candidates {
-        return ExecutionResult { target: query.clone(), status: "candidates", candidate_count: ranked.len(), candidates: move ranked }
+        return ExecutionResult { target: query.clone(), status: "candidates", candidate_count: .Some(ranked.len()), candidates: move ranked }
     }
     if !settings.candidate_url.is_empty() {
         let selected: Vec<Candidate> = []
@@ -191,7 +179,16 @@ priv fn acquire(tools: Tools, settings: Settings, query: str, mut progress: Prog
     for item in ranked {
         emit(mut progress, Event { kind: "candidate_found", phase: "search", candidate: .Some(event_candidate(item)) })?
     }
-    let index = if settings.interactive { choose(ranked)? } else { 0u64 }
+    let preferred = 0u64
+    if !url.is_empty() {
+        for offset in 0u64..ranked.len() {
+            if ranked[offset].url == url {
+                preferred = offset
+                break
+            }
+        }
+    }
+    let index = if settings.prompt { choose(ranked)? } else { preferred }
     std.sys.Fs.make_dir_all(settings.out_dir)?
     let count = ranked.len()
     let fixed = !url.is_empty() || !settings.candidate_url.is_empty() || settings.interactive
@@ -210,6 +207,7 @@ priv fn acquire(tools: Tools, settings: Settings, query: str, mut progress: Prog
         } catch {
             RunError { message } => { failure = move message; continue },
             std.sys.IoError { kind, .. } => { failure = kind.message(); continue },
+            Cancelled {} => fail Cancelled {},
             err => { failure = "$err"; continue },
         }
         selected = item.clone()
@@ -230,7 +228,7 @@ priv fn acquire(tools: Tools, settings: Settings, query: str, mut progress: Prog
         artifact.suggested_gain_db = report.gain_offset_db
         artifact.status = report.status.clone()
         artifact.codec = report.codec.clone()
-        artifact.bitrate_bps = report.bitrate_bps
+        if report.bitrate_bps > 0 { artifact.bitrate_bps = .Some(report.bitrate_bps) }
         artifact.meets_minimum = .Some(report.meets_minimum)
         artifact.low_quality_reasons = report.low_quality_reasons.clone()
     }
@@ -242,6 +240,6 @@ priv fn acquire(tools: Tools, settings: Settings, query: str, mut progress: Prog
         kind: "complete", phase: "complete", percent: 100.0, step: .Some(5), total_steps: .Some(5),
         message: "track acquisition complete", result: .Some(artifact.clone()),
     })?
-    ExecutionResult { target: query.clone(), candidate_count: count, selected_candidate: .Some(move selected),
+    ExecutionResult { target: query.clone(), candidate_count: .Some(count), selected_candidate: .Some(move selected),
         output_file: move artifact.path, verification: move verification, metadata: move metadata }
 }

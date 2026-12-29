@@ -58,7 +58,8 @@ priv struct Artifact {
     status: str = ""
     @std.Json(omit_empty)
     codec: str = ""
-    bitrate_bps: u32 = 0
+    @std.Json(omit_empty)
+    bitrate_bps: Option<u32> = .None
     @std.Json(omit_empty)
     meets_minimum: Option<bool> = .None
     @std.Json(omit_empty)
@@ -73,7 +74,8 @@ priv struct Verification {
     bandwidth_hz: u32
     bandwidth_rating: str
     min_bandwidth_hz: u32
-    min_bitrate_bps: u32 = 0
+    @std.Json(omit_empty)
+    min_bitrate_bps: Option<u32> = .None
     meets_minimum: bool
     low_quality_reasons: Vec<str>
     peak_dbfs: f64
@@ -104,7 +106,8 @@ priv struct ExecutionResult {
     status: str = "success"
     @std.Json(omit_empty)
     error: str = ""
-    candidate_count: u64 = 0
+    @std.Json(omit_empty)
+    candidate_count: Option<u64> = .None
     @std.Json(omit_empty)
     candidates: Vec<Candidate> = []
     @std.Json(omit_empty)
@@ -125,6 +128,7 @@ priv struct Settings {
     no_cache: bool
     list_candidates: bool
     interactive: bool
+    prompt: bool = false
     confirm_fingerprint: bool
     candidate_url: str
     minimum: u32

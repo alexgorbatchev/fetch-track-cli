@@ -95,7 +95,7 @@ priv fn dependencies(matches: cli.Matches, cmd: cli.CmdId, verb: str, machine: b
         err => DependencyOutcome { status: "error", error: "$err" },
     }
     if machine {
-        try { std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(outcome)}\n")? } catch { _ => return 1 }
+        try { std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(outcome)}\n")? } catch { std.sys.IoError { .. } => return 1 }
     } else {
         let output = ""
         for record in outcome.dependencies {
@@ -103,7 +103,7 @@ priv fn dependencies(matches: cli.Matches, cmd: cli.CmdId, verb: str, machine: b
             let version = if record.detected.is_empty() { "unknown" } else { record.detected.clone() }
             output.push("${record.name}: $status (version $version, min ${record.minimum})\n")
         }
-        try { std.sys.Stdio.write_out_no_sigpipe(output)? } catch { _ => return 1 }
+        try { std.sys.Stdio.write_out_no_sigpipe(output)? } catch { std.sys.IoError { .. } => return 1 }
     }
     if outcome.error.is_empty() { return 0 }
     cli_command_kit.write(cli_command_kit.failure(mode, outcome.error)) ?? 1

@@ -6,7 +6,12 @@ case "$cli" in /*) ;; *) cli=$PWD/$cli ;; esac
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/fetch-track-blood.XXXXXXXX")
 tmp=$(cd "$tmp" && pwd -P)
 server=
+track=
 cleanup() {
+    if [ -n "$track" ]; then
+        kill "$track" 2>/dev/null || true
+        wait "$track" 2>/dev/null || true
+    fi
     if [ -n "$server" ]; then
         kill "$server" 2>/dev/null || true
         wait "$server" 2>/dev/null || true
@@ -19,7 +24,7 @@ trap 'exit 143' TERM
 
 export REAL_CURL=$(command -v curl)
 export HOME=$tmp/home XDG_DATA_HOME=$tmp/data XDG_CACHE_HOME=$tmp/cache
-export FIXTURE_AUDIO=$tmp/generated.flac FIXTURE_LOG=$tmp/yt.log
+export FIXTURE_AUDIO=$tmp/generated.flac FIXTURE_LOG=$tmp/yt.log FIXTURE_COVER=$tmp/cover.png
 unset ACOUSTID_API_KEY
 mkdir "$tmp/bin" "$HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
 export PATH=$tmp/bin:$PATH
@@ -27,12 +32,20 @@ export AGENT=0
 ffmpeg -nostdin -hide_banner -loglevel error -f lavfi \
     -i 'sine=frequency=14000:sample_rate=48000:duration=1' "$FIXTURE_AUDIO"
 
+ffmpeg -nostdin -hide_banner -loglevel error -f lavfi \
+    -i 'color=c=blue:s=64x64' -frames:v 1 "$FIXTURE_COVER"
+
 cat >"$tmp/bin/curl" <<'CURL'
 #!/bin/sh
 set -eu
 for arg do
     case "$arg" in
         https://amp.shazam.com/*) printf '{"matches":[]}200'; exit 0 ;;
+        https://itunes.apple.com/search*)
+            printf '%s' '{"results":[{"trackName":"First","artistName":"Ada","collectionName":"Generated Set","primaryGenreName":"Electronic","releaseDate":"2026-01-01T00:00:00Z","artworkUrl100":"https://example.invalid/100x100bb.png"}]}'
+            exit 0
+            ;;
+        https://example.invalid/*x*bb.png) cat "$FIXTURE_COVER"; exit 0 ;;
         http://127.0.0.1:*) exec "$REAL_CURL" "$@" ;;
     esac
 done
@@ -64,7 +77,41 @@ case "$mode" in
         ;;
     download)
         test -n "$pattern"
-        file=${pattern%/*}/Ada\ -\ First.flac
+        if [ -n "${FIXTURE_SIGNALS:-}" ]; then
+            exec python3 - "$FIXTURE_SIGNALS" <<'PY_FIXTURE'
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+
+root = Path(sys.argv[1])
+code = """
+from pathlib import Path
+import signal
+import sys
+
+root = Path(sys.argv[1])
+def finish(signum, frame):
+    (root / "child-terminated").touch()
+    sys.exit(0)
+
+signal.signal(signal.SIGTERM, finish)
+(root / "child-ready").touch()
+signal.pause()
+"""
+with subprocess.Popen([sys.executable, "-c", code, str(root)]) as child:
+    def finish(signum, frame):
+        (root / "leader-terminated").touch()
+
+    signal.signal(signal.SIGTERM, finish)
+    (root / "leader-ready").write_text(f"{os.getpid()} {child.pid}")
+    print('__FETCH_PROGRESS__{"status":"downloading","downloaded_bytes":25,"total_bytes":50}', flush=True)
+    child.wait(timeout=10)
+    sys.exit(1)
+PY_FIXTURE
+        fi
+        file=${pattern%/*}/Ada\ -\ First.${FIXTURE_EXT:-flac}
         if [ "${FIXTURE_ESCAPE:-0}" = 1 ]; then file=$FIXTURE_AUDIO; else cp "$FIXTURE_AUDIO" "$file"; fi
         printf '__FETCH_PROGRESS__{"status":"finished","downloaded_bytes":50,"total_bytes":50}\n'
         printf '__FETCH_PATH__"%s"\n' "$file"
@@ -76,8 +123,18 @@ chmod +x "$tmp/bin/curl" "$tmp/bin/yt-dlp"
 "$cli" --version | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'
 "$cli" --help | grep -q -- '--progress-target'
 "$cli" --json dependencies check | jq -e '.status == "ok" and [.dependencies[].name] == ["yt-dlp","ffmpeg","ffprobe"]' >/dev/null
-if "$cli" --sources bogus -- 'Ada - First' >"$tmp/invalid" 2>&1; then exit 1; fi
+status=0
+"$cli" --json --sources bogus -- 'Ada - First' >"$tmp/invalid.json" 2>"$tmp/invalid" || status=$?
+test "$status" -eq 2
+test ! -s "$tmp/invalid.json"
 grep -q 'sources must contain' "$tmp/invalid"
+status=0
+"$cli" --json -- 'https://fixture:secret@example.invalid/audio' >"$tmp/credentials.json" \
+    2>"$tmp/credentials" || status=$?
+test "$status" -eq 2
+test ! -s "$tmp/credentials.json"
+grep -q 'HTTP(S) URL without credentials' "$tmp/credentials"
+if grep -q 'fixture:secret' "$tmp/credentials"; then exit 1; fi
 test ! -e "$FIXTURE_LOG"
 
 "$cli" --list-candidates --sources youtube -- 'Ada - First' >"$tmp/candidates.json"
@@ -100,11 +157,69 @@ jq -se '
 cmp -s "$FIXTURE_AUDIO" "$tmp/out/Ada - First.flac"
 ffprobe -v error -show_entries stream=codec_name -of csv=p=0 "$tmp/out/Ada - First.flac" | grep -qx flac
 
+"$cli" --out-dir "$tmp/out" --sources youtube --skip-verify --skip-metadata \
+    --candidate-url https://example.invalid/audio --json -- 'Ada - First' >"$tmp/collision.json"
+jq -e '.status == "success" and (.output_file | endswith("Ada - First (1).flac"))' "$tmp/collision.json" >/dev/null
+cmp "$FIXTURE_AUDIO" "$tmp/out/Ada - First.flac"
+cmp "$FIXTURE_AUDIO" "$tmp/out/Ada - First (1).flac"
+
+ffmpeg -nostdin -hide_banner -loglevel error -i "$FIXTURE_AUDIO" -c:a copy "$tmp/generated.mka"
+FIXTURE_AUDIO=$tmp/generated.mka FIXTURE_EXT=mka "$cli" --out-dir "$tmp/remux" --skip-verify \
+    --skip-metadata --json -- https://example.invalid/audio >"$tmp/remux.json"
+remux=$(jq -er '.output_file' "$tmp/remux.json")
+ffprobe -v error -show_entries format=format_name -of csv=p=0 "$remux" | grep -qx flac
+ffmpeg -nostdin -v error -i "$FIXTURE_AUDIO" -map 0:a:0 -c:a copy -f hash "$tmp/input.hash"
+ffmpeg -nostdin -v error -i "$remux" -map 0:a:0 -c:a copy -f hash "$tmp/remux.hash"
+cmp "$tmp/input.hash" "$tmp/remux.hash"
+
+"$cli" --out-dir "$tmp/tagged" --sources youtube --skip-verify \
+    --confirm-fingerprint=false --json --progress-target stdout -- 'Ada - First' >"$tmp/tagged.jsonl"
+jq -se '
+    any(.[]; .type == "metadata_found" and .metadata.album == "Generated Set") and
+    any(.[]; .type == "artwork_downloaded") and any(.[]; .type == "tagged") and
+    .[-1].status == "success" and .[-1].metadata.source == "iTunes API"
+' "$tmp/tagged.jsonl" >/dev/null || { cat "$tmp/tagged.jsonl" >&2; exit 1; }
+tagged=$(jq -ser '.[-1].output_file' "$tmp/tagged.jsonl")
+ffprobe -v error -show_streams -show_format -of json "$tagged" | jq -e '
+    .format.tags.album == "Generated Set" and
+    any(.streams[]; .codec_type == "video" and .disposition.attached_pic == 1)
+' >/dev/null
+
 HOME="$HOME" FIXTURE_ESCAPE=1 "$cli" --out-dir "$tmp/escape" --sources youtube --skip-verify \
     --skip-metadata --confirm-fingerprint=false --json -- 'Ada - First' >"$tmp/escape.json" && exit 1
 jq -e '.status == "error" and (.error | contains("escaped the download directory"))' "$tmp/escape.json" >/dev/null
 test -z "$(find "$tmp/escape" -type f -print)"
 
+"$cli" track verify --json "$FIXTURE_AUDIO" >"$tmp/verify.json"
+jq -e '.status == "success" and .verification.codec == "flac" and
+    .verification.bandwidth_hz == 14800 and .verification.gain_offset_db == 9.1 and
+    .verification.low_quality_reasons == ["bandwidth_below_minimum"]' "$tmp/verify.json" >/dev/null
+if [ -n "${FETCH_TRACK_RUST_CLI:-}" ]; then
+    "$FETCH_TRACK_RUST_CLI" track verify --json "$FIXTURE_AUDIO" | jq -S . >"$tmp/rust-verify.json"
+    jq -S . "$tmp/verify.json" >"$tmp/blood-verify.json"
+    cmp "$tmp/rust-verify.json" "$tmp/blood-verify.json"
+fi
+
+mkdir "$tmp/signals"
+FIXTURE_SIGNALS="$tmp/signals" "$cli" --out-dir "$tmp/cancel" --sources youtube --skip-verify --skip-metadata \
+    --json --progress-target stdout -- 'Ada - First' >"$tmp/cancel.jsonl" 2>"$tmp/cancel.stderr" &
+track=$!
+attempts=0
+until [ -s "$tmp/signals/leader-ready" ] && [ -f "$tmp/signals/child-ready" ] &&
+    grep -q '"type":"progress"' "$tmp/cancel.jsonl"; do
+    attempts=$((attempts + 1))
+    [ "$attempts" -lt 100 ] || { cat "$tmp/cancel.stderr" >&2; exit 1; }
+    sleep 0.05
+done
+kill -TERM "$track"
+status=0
+wait "$track" || status=$?
+track=
+test "$status" -eq 130
+test -f "$tmp/signals/leader-terminated"
+test -f "$tmp/signals/child-terminated"
+jq -se 'any(.[]; .type == "error" and .phase == "download" and .error == "cancelled")' "$tmp/cancel.jsonl" >/dev/null
+test -z "$(find "$tmp/cancel" -mindepth 1 -print)"
 
 if [ -n "${FETCH_MIX_CLI:-}" ]; then
     ln -s "$cli" "$tmp/bin/fetch-track"

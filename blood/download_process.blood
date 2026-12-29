@@ -1,0 +1,117 @@
+namespace fetch_track_cli
+
+@derive(Copy)
+priv struct Cancelled {}
+
+priv const DOWNLOAD_POLL_NS: u64 = 25_000_000
+priv const DOWNLOAD_LIMIT: u64 = 16 * 1024 * 1024
+
+priv fn close_download_signals(move signals: std.sys.SignalWatcher)
+    needs { std.sys.ProcSys, std.sys.Signals, std.sys.Stdio } {
+    try { std.sys.Signals.close(move signals)? } catch {
+        std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("WARN: could not close signal watcher: ${kind.message()}"),
+    }
+}
+
+// Let yt-dlp and its children clean up their own temporary files before abort reaps the group.
+priv fn terminate_download(mut child: std.sys.IoChild)
+    needs { std.sys.ProcSys, std.sys.Clock } {
+    if std.os.target() is .Windows { return }
+    let pid = child.pid().to_i32()
+    if pid <= 0 { return }
+    if std.sys.ProcSys.kill(-pid, std.os.SIGTERM) != 0 { return }
+    let deadline = std.sys.Clock.now() + 5_000_000_000
+    let scratch = std.bytes.Bytes.new()
+    while std.sys.Clock.now() < deadline && std.sys.ProcSys.kill(-pid, 0) == 0 {
+        let stdout = child.read_stdout_within(mut scratch, DOWNLOAD_POLL_NS) ?? 0
+        scratch.clear()
+        let stderr = child.read_stderr_within(mut scratch, 0) ?? 0
+        scratch.clear()
+        let _ = child.try_wait() ?? .None
+        if stdout == 0 && stderr == 0 { std.sys.Clock.sleep(std.time.millis(10)) }
+    }
+}
+
+priv fn download_line(line: [u8], mut path: str, mut progress: Progress)
+    needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.tasks.Tasks }
+    fails { RunError } {
+    let text = std.text.from_utf8_lossy(line)
+    let path_prefix = "__FETCH_PATH__"
+    let progress_prefix = "__FETCH_PROGRESS__"
+    if text.starts_with(path_prefix) {
+        path = try { std.json.decode(text[path_prefix.len()..])? } catch {
+            std.json.Bad { .. } => fail error("invalid yt-dlp output path"),
+        }
+    } else if text.starts_with(progress_prefix) {
+        let update: Transfer = try { std.json.decode(text[progress_prefix.len()..])? } catch {
+            std.json.Bad { .. } => return,
+        }
+        let total = update.total_bytes ?? update.total_bytes_estimate ?? 0.0
+        let received = update.downloaded_bytes ?? 0.0
+        let percent = if total > 0.0 { 40.0 + std.f64.clamp(received / total, 0.0, 1.0) * 20.0 } else { 40.0 }
+        emit(mut progress, Event { kind: "progress", phase: "download", percent, message: update.status.clone() })?
+    }
+}
+
+priv fn run_download(program: str, move args: Vec<str>, mut progress: Progress) -> str
+    needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.sys.Process, std.sys.ProcSys, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
+    fails { RunError, std.sys.IoError, Cancelled } {
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer close_download_signals(move signals)
+    let command = std.sys.command(program)
+    command.args = move args
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = .Null
+    options.own_group = true
+    let child = std.sys.spawn_io(command, options)?
+    defer std.sys.IoChild.abort(move child)
+    let finished = false
+    defer if !finished { terminate_download(mut child) }
+    let deadline = std.sys.Clock.now() + 300_000_000_000
+    let stdout = std.bytes.Bytes.new()
+    let stderr = std.bytes.Bytes.new()
+    let stdout_eof = false
+    let stderr_eof = false
+    let exit_time = 0u64
+    let offset = 0u64
+    let path = ""
+    loop {
+        if std.sys.Signals.try_recv(signals)?.is_some() { fail Cancelled {} }
+        let now = std.sys.Clock.now()
+        if now >= deadline { fail error("yt-dlp timed out after 300 seconds") }
+        if !stdout_eof {
+            stdout_eof = try { child.read_stdout_within(mut stdout, DOWNLOAD_POLL_NS)? == 0 } catch {
+                std.sys.IoError { kind: .TimedOut, .. } => false,
+                err => fail err,
+            }
+        }
+        if !stderr_eof {
+            stderr_eof = try { child.read_stderr_within(mut stderr, if stdout_eof { DOWNLOAD_POLL_NS } else { 0 })? == 0 } catch {
+                std.sys.IoError { kind: .TimedOut, .. } => false,
+                err => fail err,
+            }
+        }
+        if stdout.len() + stderr.len() > DOWNLOAD_LIMIT { fail error("yt-dlp exceeded its output limit") }
+        let bytes = stdout.view_of()
+        while offset < bytes.len {
+            let line_end = std.bytes.find_byte(bytes, offset, bytes.len, 10u8)
+            if line_end == bytes.len && !stdout_eof { break }
+            download_line(bytes[offset..line_end], mut path, mut progress)?
+            offset = if line_end < bytes.len { line_end + 1 } else { line_end }
+        }
+        let status = if stdout_eof && stderr_eof { child.wait_within(DOWNLOAD_POLL_NS)? } else { child.try_wait()? }
+        if status is .Some(exit) {
+            if stdout_eof && stderr_eof {
+                if std.sys.Signals.try_recv(signals)?.is_some() { fail Cancelled {} }
+                finished = true
+                if !(exit is .Code { code: 0 }) {
+                    let message = std.text.from_utf8_lossy(stderr.view_of()).trim().clone()
+                    fail error(if message.is_empty() { "yt-dlp failed" } else { move message })
+                }
+                return move path
+            }
+            if exit_time == 0 { exit_time = now }
+            if now - exit_time > 250_000_000 { fail error("an extractor child held its output streams open after exit") }
+        }
+    }
+}

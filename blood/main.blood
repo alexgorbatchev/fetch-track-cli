@@ -15,6 +15,8 @@ priv fn app() -> cli_command_kit.App fails { cli_command_kit.SetupError } {
     let self_group = cli.sub(mut spec, cli.ROOT_CMD, "self", "Manage this executable")
     let self_update = cli.sub(mut spec, self_group, "update", "Install a published release")
     let legacy_update = cli.sub_aliased(mut spec, cli.ROOT_CMD, "upgrade", ["self-update", "update-self"], "Install a published release")
+    cli.hide(mut spec, legacy_verify)
+    cli.hide(mut spec, legacy_update)
     let _ = cli.arg(mut spec, cli.ROOT_CMD, "query", .Many, cli.Attrs {
         role: .Positional { value_name: "QUERY" }, help: "Track search query or URL",
     })
@@ -137,10 +139,15 @@ priv fn send_error(mode: cli_command_kit.Mode, machine: bool, target: str, messa
     cli_command_kit.write(cli_command_kit.failure(mode, message)) ?? 1
 }
 
+priv fn usage_error(mode: cli_command_kit.Mode, message: str) -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let _ = cli_command_kit.write(cli_command_kit.failure(mode, message)) ?? 1
+    2
+}
+
 priv fn domain(matches: cli.Matches, mode: cli_command_kit.Mode) -> u8
     needs {
         std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
-        std.sys.Dns, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks
+        std.sys.Dns, std.sys.Process, std.sys.Random, std.sys.ProcSys, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks
     } {
     let root = cli.chosen(matches, cli.ROOT_CMD)
     let child = if root == cli.ROOT_CMD { root } else { cli.chosen(matches, root) }
@@ -156,8 +163,9 @@ priv fn domain(matches: cli.Matches, mode: cli_command_kit.Mode) -> u8
     let query = if verifying { std.text.join(cli.texts(matches, child, "target"), " ").trim().clone() }
         else { std.text.join(cli.texts(matches, cli.ROOT_CMD, "query"), " ").trim().clone() }
     let options = try { settings(matches, if verifying { child } else { cli.ROOT_CMD })? } catch {
-        RunError { message } => return send_error(mode, machine, query, message),
+        RunError { message } => return usage_error(mode, message),
     }
+    options.prompt = options.interactive && !machine && mode == .Human
     if query.is_empty() {
         if !verifying && !machine {
             let response = try {
@@ -166,17 +174,27 @@ priv fn domain(matches: cli.Matches, mode: cli_command_kit.Mode) -> u8
                     .Print { response } => response,
                     _ => cli_command_kit.failure(mode, "target is required"),
                 }
-            } catch { _ => cli_command_kit.failure(mode, "target is required") }
+            } catch { cli_command_kit.SetupError { message } => cli_command_kit.failure(mode, message) }
             return cli_command_kit.write(response) ?? 1
         }
         return send_error(mode, machine, query, "target is required")
+    }
+    if (!verifying && query.contains("://") && !http_url(query))
+        || (!options.candidate_url.is_empty() && !http_url(options.candidate_url)) {
+        return usage_error(mode, "expected an HTTP(S) URL without credentials")
     }
     let address = option(matches, cli.ROOT_CMD, "progress-target")
     let socket = option(matches, cli.ROOT_CMD, "progress-socket")
     if address.is_empty() && !socket.is_empty() {
         address = if socket.contains("://") { socket.clone() } else { "unix://$socket" }
     }
-    if address.is_empty() { address = std.sys.Env.var("FETCH_TRACK_PROGRESS_TARGET") ?? "" }
+    if !address.is_empty() {
+        try { let _ = cli_event_stream.Target.parse(address)? } catch {
+            cli_event_stream.InvalidTarget { .. } => return usage_error(mode, "invalid progress destination: $address"),
+        }
+    } else {
+        address = std.sys.Env.var("FETCH_TRACK_PROGRESS_TARGET") ?? ""
+    }
     if verifying { address = "" }
     let cancel = std.tasks.CancelSource.new()
     let (reporter, to_stdout, job_id) = try { open_progress(address, option(matches, cli.ROOT_CMD, "job-id"), cancel)? } catch {
@@ -197,6 +215,7 @@ priv fn domain(matches: cli.Matches, mode: cli_command_kit.Mode) -> u8
             (acquire(tools, options, query, mut progress)?, 0u8)
         }
     } catch {
+        Cancelled {} => (ExecutionResult { target: query.clone(), status: "error", error: "cancelled" }, 130u8),
         RunError { message } => (ExecutionResult { target: query.clone(), status: "error", error: move message }, 1u8),
         std.sys.IoError { kind, path } => (ExecutionResult { target: query.clone(), status: "error", error: "$path: ${kind.message()}" }, 1u8),
         audio_metadata.Error.Invalid { message } | audio_metadata.Error.Tool { message } | audio_metadata.Error.Provider { message } =>
@@ -212,11 +231,14 @@ priv fn domain(matches: cli.Matches, mode: cli_command_kit.Mode) -> u8
             RunError { message } => std.sys.Stdio.eprintln(message),
         }
     }
-    let closed = try { cli_event_stream.Reporter.close(move progress.reporter)?; true } catch { _ => false }
+    let closed = try { cli_event_stream.Reporter.close(move progress.reporter)?; true } catch { std.sys.IoError { .. } => false }
     std.tasks.CancelSource.close(move progress.cancel)
-    if !result.error.is_empty() { return send_error(mode, machine, query, result.error) }
+    if !result.error.is_empty() {
+        let _ = send_error(mode, machine, query, result.error)
+        return status
+    }
     let output = if machine { "${std.json.encode(result)}\n" } else if to_stdout { "" } else { render(result, mode) }
-    try { std.sys.Stdio.write_out_no_sigpipe(output)? } catch { _ => return 1 }
+    try { std.sys.Stdio.write_out_no_sigpipe(output)? } catch { std.sys.IoError { .. } => return 1 }
     if closed { status } else { 1 }
 }
 
@@ -240,13 +262,13 @@ priv fn choose(candidates: Vec<Candidate>) -> u64 needs { std.sys.Stdio } fails 
     std.sys.Stdio.eprintln("Select a candidate by number:")
     let input = std.bytes.Bytes.new()
     let _ = std.sys.Stdio.read_in_max(mut input, 128)?
-    let number = try { std.num.parse_u64(std.text.from_utf8_lossy(input.view_of()).trim())? } catch { _ => 0 }
+    let number = try { std.num.parse_u64(std.text.from_utf8_lossy(input.view_of()).trim())? } catch { std.Malformed {} | std.Overflow {} => 0 }
     if number == 0 || number > candidates.len() { fail error("invalid candidate selection") }
     number - 1
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, cli_event_stream.DescriptorSys } {
+    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, std.tasks.PoolTasks, cli_event_stream.DescriptorSys } {
         entry()
     }
 }
@@ -254,7 +276,7 @@ pub fn main() -> u8 {
 priv fn entry() -> u8
     needs {
         std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
-        std.sys.Dns, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks
+        std.sys.Dns, std.sys.Process, std.sys.Random, std.sys.ProcSys, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks
     } {
     let mode = cli_command_kit.mode_from_env()
     let options = cli_command_kit.HelpOptions { width: cli_command_kit.terminal_width() }

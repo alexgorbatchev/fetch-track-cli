@@ -20,7 +20,7 @@ priv fn command_output(program: str, args: [str], seconds: u64, max_bytes: u64) 
     command.args = args.to_vec()
     command.timeout_ns = seconds * 1_000_000_000
     let output = std.sys.run_bytes(command, max_bytes)?
-    let label = try { std.path.file_name(program)? } catch { _ => program.clone() }
+    let label = try { std.path.file_name(program)? } catch { std.NotFound {} => program.clone() }
     if output.timed_out { fail error("$label timed out after $seconds seconds") }
     if output.truncated { fail error("$label exceeded its output limit") }
     if output.spawn.is_some() || !(output.status is .Code { code: 0 }) {
@@ -38,7 +38,7 @@ priv fn split_query(query: str) -> (str, str) {
 }
 
 priv fn http_url(raw: str) -> bool {
-    let parsed = try { std.url.parse(raw)? } catch { _ => return false }
+    let parsed = try { std.url.parse(raw)? } catch { std.Malformed {} => return false }
     (parsed.scheme == "https" || parsed.scheme == "http")
         && !parsed.host.is_empty() && parsed.userinfo.is_empty()
 }
@@ -46,7 +46,7 @@ priv fn http_url(raw: str) -> bool {
 priv fn source_url(raw: str) -> str {
     if http_url(raw) { return raw.clone() }
     let candidate = "https://$raw"
-    let parsed = try { std.url.parse(candidate)? } catch { _ => return "" }
+    let parsed = try { std.url.parse(candidate)? } catch { std.Malformed {} => return "" }
     if !parsed.userinfo.is_empty() { return "" }
     for domain in ["youtube.com", "youtu.be", "soundcloud.com", "bandcamp.com", "mixcloud.com"] {
         if parsed.host == domain || parsed.host.ends_with(".$domain") { return move candidate }
@@ -55,7 +55,7 @@ priv fn source_url(raw: str) -> str {
 }
 
 priv fn yt_args(runtime: str, initial: [str], target: str) -> Vec<str>
-    needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    needs { std.sys.Env, std.sys.Fs } {
     let args: Vec<str> = ["--ignore-config", "--no-playlist", "--no-warnings"]
     for argument in initial { args.push(argument.clone()) }
     if runtime == "none" {
@@ -89,7 +89,7 @@ priv fn direct_candidate(tools: Tools, settings: Settings, url: str, store: audi
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock }
     fails { RunError, std.sys.IoError } {
     if store.get_json("url_meta", url) is .Some(cached) {
-        let decoded: Option<Candidate> = try { .Some(std.json.decode(cached)?) } catch { _ => .None }
+        let decoded: Option<Candidate> = try { .Some(std.json.decode(cached)?) } catch { std.json.Bad { .. } => .None }
         if decoded is .Some(candidate) { return candidate.clone() }
     }
     let args = yt_args(settings.runtime, ["--quiet", "--dump-single-json"], url)
@@ -160,7 +160,7 @@ priv fn search(tools: Tools, settings: Settings, query: str, artist: str, title:
         let key_parts: Vec<str> = [source.clone(), std.text.join(phrases, "\n")]
         let key = std.json.encode(key_parts)
         if store.get_json("searches", key) is .Some(cached) {
-            let decoded: Option<Vec<Candidate>> = try { .Some(std.json.decode(cached)?) } catch { _ => .None }
+            let decoded: Option<Vec<Candidate>> = try { .Some(std.json.decode(cached)?) } catch { std.json.Bad { .. } => .None }
             if decoded is .Some(items) {
                 for item in items { candidates.push(item.clone()) }
                 answered = true
@@ -178,7 +178,7 @@ priv fn search(tools: Tools, settings: Settings, query: str, artist: str, title:
             answered = true
             for line in std.text.from_utf8_lossy(output).split("\n") {
                 if line.trim().is_empty() { continue }
-                let item: Extracted = try { std.json.decode(line)? } catch { _ => { complete = false; continue } }
+                let item: Extracted = try { std.json.decode(line)? } catch { std.json.Bad { .. } => { complete = false; continue } }
                 let duration = item.duration ?? 0.0
                 if duration <= 0.0 || duration > 3600.0 || item.title.is_empty() || !plausible(clean, item.title)
                     || std.text.lower(item.policy) == "snip" || std.text.lower(item.monetization_model) == "sub_high_tier" {
