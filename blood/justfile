@@ -20,6 +20,7 @@ test: build
     bash tests/cli-smoke.sh ./bin/fetch-track
     python3 tests/search-parity.py ./bin/fetch-track
     python3 tests/dependency-cancellation.py ./bin/fetch-track
+    python3 tests/discovery-cancellation.py ./bin/fetch-track
 
 check: typecheck lint test
 

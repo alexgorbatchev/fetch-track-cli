@@ -3,13 +3,17 @@ namespace fetch_track_cli
 @derive(Copy)
 priv struct Cancelled {}
 
+priv fn check_cancel(cancel: std.tasks.CancelSource) fails { Cancelled } {
+    if cancel.is_cancelled() { fail Cancelled {} }
+}
+
 priv struct ExtractorExit {
     message: str
     retryable: bool
 }
 
 priv const DOWNLOAD_TIMEOUT_SECONDS: u64 = 300
-priv const DOWNLOAD_POLL_NS: u64 = 25_000_000
+priv const CHILD_POLL_NS: u64 = 25_000_000
 priv const DOWNLOAD_LIMIT: u64 = 16 * 1024 * 1024
 
 priv fn close_signals(move signals: std.sys.SignalWatcher)
@@ -20,7 +24,7 @@ priv fn close_signals(move signals: std.sys.SignalWatcher)
 }
 
 // Let yt-dlp and its children clean up their own temporary files before abort reaps the group.
-priv fn terminate_download(mut child: std.sys.IoChild)
+priv fn terminate_child_group(mut child: std.sys.IoChild)
     needs { std.sys.ProcSys, std.sys.Clock } {
     if std.os.target() is .Windows { return }
     let pid = child.pid().to_i32()
@@ -29,7 +33,7 @@ priv fn terminate_download(mut child: std.sys.IoChild)
     let deadline = std.sys.Clock.now() + 5_000_000_000
     let scratch = std.bytes.Bytes.new()
     while std.sys.Clock.now() < deadline && std.sys.ProcSys.kill(-pid, 0) == 0 {
-        let stdout = child.read_stdout_within(mut scratch, DOWNLOAD_POLL_NS) ?? 0
+        let stdout = child.read_stdout_within(mut scratch, CHILD_POLL_NS) ?? 0
         scratch.clear()
         let stderr = child.read_stderr_within(mut scratch, 0) ?? 0
         scratch.clear()
@@ -95,7 +99,7 @@ priv fn run_download(program: str, move args: Vec<str>, signals: std.sys.SignalW
     let child = std.sys.spawn_io(command, options)?
     defer std.sys.IoChild.abort(move child)
     let finished = false
-    defer if !finished { terminate_download(mut child) }
+    defer if !finished { terminate_child_group(mut child) }
     let stdout = std.bytes.Bytes.new()
     let stderr = std.bytes.Bytes.new()
     let stdout_eof = false
@@ -108,13 +112,13 @@ priv fn run_download(program: str, move args: Vec<str>, signals: std.sys.SignalW
         let now = std.sys.Clock.now()
         if now >= deadline { fail error("yt-dlp timed out after $DOWNLOAD_TIMEOUT_SECONDS seconds") }
         if !stdout_eof {
-            stdout_eof = try { child.read_stdout_within(mut stdout, DOWNLOAD_POLL_NS)? == 0 } catch {
+            stdout_eof = try { child.read_stdout_within(mut stdout, CHILD_POLL_NS)? == 0 } catch {
                 std.sys.IoError { kind: .TimedOut, .. } => false,
                 err => fail err,
             }
         }
         if !stderr_eof {
-            stderr_eof = try { child.read_stderr_within(mut stderr, if stdout_eof { DOWNLOAD_POLL_NS } else { 0 })? == 0 } catch {
+            stderr_eof = try { child.read_stderr_within(mut stderr, if stdout_eof { CHILD_POLL_NS } else { 0 })? == 0 } catch {
                 std.sys.IoError { kind: .TimedOut, .. } => false,
                 err => fail err,
             }
@@ -127,7 +131,7 @@ priv fn run_download(program: str, move args: Vec<str>, signals: std.sys.SignalW
             download_line(bytes[offset..line_end], mut path, mut progress)?
             offset = if line_end < bytes.len { line_end + 1 } else { line_end }
         }
-        let status = if stdout_eof && stderr_eof { child.wait_within(DOWNLOAD_POLL_NS)? } else { child.try_wait()? }
+        let status = if stdout_eof && stderr_eof { child.wait_within(CHILD_POLL_NS)? } else { child.try_wait()? }
         if status is .Some(exit) {
             if stdout_eof && stderr_eof {
                 if std.sys.Signals.try_recv(signals)?.is_some() { fail Cancelled {} }

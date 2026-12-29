@@ -171,21 +171,22 @@ priv fn enrich(tools: Tools, store: audio_metadata.Cache, wanted_artist: str, wa
         year: move year, source: move metadata.provider, cover_art_url: move metadata.cover_url })
 }
 
-priv fn acquire(tools: Tools, settings: Settings, query: str, mut progress: Progress) -> ExecutionResult
+priv fn prepare_candidates(tools: Tools, settings: Settings, query: str, url: str, store: audio_metadata.Cache,
+    cancel: std.tasks.CancelSource, mut progress: Progress) -> (Vec<Candidate>, str, str, u64)
     needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process,
-        std.sys.ProcSys, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
+        std.sys.ProcSys, std.sys.Stdio, std.tasks.Tasks }
     fails { RunError, std.sys.IoError, Cancelled } {
+    check_cancel(cancel)?
     phase(mut progress, "search", 2, "searching sources", settings.verbose)?
-    let store = cache(settings.no_cache)
-    let url = source_url(query)
     let (artist, title) = split_query(query)
     let candidates: Vec<Candidate> = []
     let search_text = query.clone()
     if !url.is_empty() {
         artist = ""
         title = ""
-        let direct = try { Option.Some(direct_candidate(tools, settings, url, store)?) } catch {
+        let direct = try { Option.Some(direct_candidate(tools, settings, url, store, cancel)?) } catch {
             RunError { .. } | std.sys.IoError { .. } => .None,
+            Cancelled {} => fail Cancelled {},
         }
         if direct is .Some(probed) {
             let (parsed_artist, parsed_title) = split_query(probed.title)
@@ -197,18 +198,18 @@ priv fn acquire(tools: Tools, settings: Settings, query: str, mut progress: Prog
             candidates.push(move candidate)
         }
     }
+    check_cancel(cancel)?
     let choosing = settings.list_candidates || settings.interactive || !settings.candidate_url.is_empty()
     if url.is_empty() || (choosing && !candidates.is_empty()) {
-        let found = try { search(tools, settings, search_text, artist, title, store)? } catch {
-            err => { if url.is_empty() { fail err }; [] },
+        let found = try { search(tools, settings, search_text, artist, title, store, cancel)? } catch {
+            Cancelled {} => fail Cancelled {},
+            RunError { message } => { if url.is_empty() { fail error(message) }; [] },
         }
         for item in found { candidates.push(item.clone()) }
     }
     let ranked = rank(candidates, artist, title)
-    if settings.list_candidates {
-        let count: Option<u64> = if ranked.is_empty() { .None } else { .Some(ranked.len()) }
-        return ExecutionResult { target: query.clone(), status: "candidates", candidate_count: count, candidates: move ranked }
-    }
+    check_cancel(cancel)?
+    if settings.list_candidates { return (move ranked, move artist, move title, 0u64) }
     if !settings.candidate_url.is_empty() {
         let selected: Vec<Candidate> = []
         for item in ranked { if item.url == settings.candidate_url { selected.push(item.clone()) } }
@@ -216,6 +217,7 @@ priv fn acquire(tools: Tools, settings: Settings, query: str, mut progress: Prog
         ranked = move selected
     }
     for item in ranked {
+        check_cancel(cancel)?
         emit(mut progress, Event { kind: "candidate_found", phase: "search", candidate: .Some(event_candidate(item)) })?
     }
     let preferred = 0u64
@@ -227,7 +229,23 @@ priv fn acquire(tools: Tools, settings: Settings, query: str, mut progress: Prog
             }
         }
     }
-    let index = if settings.prompt && !ranked.is_empty() { choose(ranked, preferred)? } else { preferred }
+    let index = if settings.prompt && !ranked.is_empty() { choose(ranked, preferred, cancel)? } else { preferred }
+    (move ranked, move artist, move title, index)
+}
+
+priv fn acquire(tools: Tools, settings: Settings, query: str, mut progress: Progress) -> ExecutionResult
+    needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process,
+        std.sys.ProcSys, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
+    fails { RunError, std.sys.IoError, Cancelled } {
+    let store = cache(settings.no_cache)
+    let url = source_url(query)
+    let (ranked, artist, title, index) = with_signal_cancellation() {
+        cancel => prepare_candidates(tools, settings, query, url, store, cancel, mut progress)?
+    }?
+    if settings.list_candidates {
+        let count: Option<u64> = if ranked.is_empty() { .None } else { .Some(ranked.len()) }
+        return ExecutionResult { target: query.clone(), status: "candidates", candidate_count: count, candidates: move ranked }
+    }
     let count: Option<u64> = if ranked.is_empty() { .None } else { .Some(ranked.len()) }
     if ranked.is_empty() {
         ranked.push(Candidate { title: title.clone(), url: url.clone() })

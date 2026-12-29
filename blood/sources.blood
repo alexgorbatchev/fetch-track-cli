@@ -6,6 +6,10 @@ priv fn command_output(program: str, args: [str], seconds: u64, max_bytes: u64) 
     command.args = args.to_vec()
     command.timeout_ns = seconds * 1_000_000_000
     let output = std.sys.run_bytes(command, max_bytes)?
+    capture_stdout(move output, program, seconds)?
+}
+
+priv fn capture_stdout(move output: std.sys.BytesOutput, program: str, seconds: u64) -> Vec<u8> fails { RunError } {
     let label = try { std.path.file_name(program)? } catch { std.NotFound {} => program.clone() }
     if output.timed_out { fail error("$label timed out after $seconds seconds") }
     if output.truncated { fail error("$label exceeded its output limit") }
@@ -14,6 +18,59 @@ priv fn command_output(program: str, args: [str], seconds: u64, max_bytes: u64) 
         fail error(if detail.is_empty() { "$label failed" } else { move detail })
     }
     move output.stdout
+}
+
+priv fn probe_output(program: str, move args: Vec<str>, seconds: u64, limit: u64,
+    cancel: std.tasks.CancelSource) -> Vec<u8>
+    needs { std.sys.Clock, std.sys.Process, std.sys.ProcSys }
+    fails { RunError, std.sys.IoError, Cancelled } {
+    check_cancel(cancel)?
+    if std.os.target() is .Windows { return command_output(program, args[..], seconds, limit)? }
+
+    let command = std.sys.command(program)
+    command.args = move args
+    let deadline = std.sys.Clock.now() + seconds * 1_000_000_000
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = .Null
+    options.own_group = true
+    let child = std.sys.spawn_io(command, options)?
+    defer std.sys.IoChild.abort(move child)
+    let finished = false
+    defer if !finished { terminate_child_group(mut child) }
+
+    let stdout = std.bytes.Bytes.new()
+    let stderr = std.bytes.Bytes.new()
+    let stdout_eof = false
+    let stderr_eof = false
+    loop {
+        check_cancel(cancel)?
+        let remaining = deadline.saturating_sub(std.sys.Clock.now())
+        if remaining == 0 { fail error("yt-dlp timed out after $seconds seconds") }
+        let wait = std.num.min(remaining, CHILD_POLL_NS)
+        if !stdout_eof {
+            stdout_eof = try { child.read_stdout_within(mut stdout, wait)? == 0 } catch {
+                std.sys.IoError { kind: .TimedOut, .. } => false,
+                err => fail err,
+            }
+        }
+        if !stderr_eof {
+            stderr_eof = try { child.read_stderr_within(mut stderr, if stdout_eof { wait } else { 0 })? == 0 } catch {
+                std.sys.IoError { kind: .TimedOut, .. } => false,
+                err => fail err,
+            }
+        }
+        if stdout.len() > limit || stderr.len() > limit { fail error("yt-dlp exceeded its output limit") }
+        if stdout_eof && stderr_eof {
+            if child.wait_within(wait)? is .Some(status) {
+                check_cancel(cancel)?
+                finished = true
+                let output = std.sys.BytesOutput {
+                    status, stdout: std.bytes.Bytes.into_vec(move stdout), stderr: std.bytes.Bytes.into_vec(move stderr),
+                }
+                return capture_stdout(move output, program, seconds)?
+            }
+        }
+    }
 }
 
 priv fn split_query(query: str) -> (str, str) {
@@ -93,15 +150,17 @@ priv fn cache(no_cache: bool) -> audio_metadata.Cache needs { std.sys.Env } {
     audio_metadata.Cache {}
 }
 
-priv fn direct_candidate(tools: Tools, settings: Settings, url: str, store: audio_metadata.Cache) -> Candidate
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock }
-    fails { RunError, std.sys.IoError } {
+priv fn direct_candidate(tools: Tools, settings: Settings, url: str, store: audio_metadata.Cache,
+    cancel: std.tasks.CancelSource) -> Candidate
+    needs { std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Env, std.sys.Clock }
+    fails { RunError, std.sys.IoError, Cancelled } {
+    check_cancel(cancel)?
     if store.get_json("url_meta", url) is .Some(cached) {
         let decoded: Option<Candidate> = try { .Some(std.json.decode(cached)?) } catch { std.json.Bad { .. } => .None }
         if decoded is .Some(candidate) { return candidate.clone() }
     }
     let args = yt_args(settings.runtime, ["--quiet", "--dump-single-json"], url)
-    let bytes = command_output(tools.yt, args[..], 30, 4 * 1024 * 1024)?
+    let bytes = probe_output(tools.yt, move args, 30, 4 * 1024 * 1024, cancel)?
     let document = try { std.json.Doc.parse_bytes(bytes[..])? } catch {
         std.json.Bad { .. } => fail error("invalid yt-dlp URL metadata"),
     }
@@ -112,6 +171,7 @@ priv fn direct_candidate(tools: Tools, settings: Settings, url: str, store: audi
         uploader: if artist.is_empty() { result_text(item, "uploader") } else { move artist },
         duration: result_duration(item), source: "direct_url", url: url.clone(),
     }
+    check_cancel(cancel)?
     let _ = (store.put_json("url_meta", url, std.json.encode(candidate), 1) ?? false)
     move candidate
 }
@@ -192,8 +252,9 @@ priv const SEARCH_CACHE_NAMESPACE: str = "ranked_search_inputs_v2"
 priv const SEARCH_CACHE_TTL_SECONDS: i64 = 43_200
 
 priv fn search_source(program: str, args: Vec<str>, source: str, queries: Vec<str>, title: str,
-    store: audio_metadata.Cache) -> SourceSearch
-    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    store: audio_metadata.Cache, cancel: std.tasks.CancelSource) -> SourceSearch
+    needs { std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } {
+    if cancel.is_cancelled() { return SourceSearch {} }
     let prefix = match source {
         "youtube" => "ytsearch8",
         "soundcloud" => "scsearch8",
@@ -216,8 +277,9 @@ priv fn search_source(program: str, args: Vec<str>, source: str, queries: Vec<st
         let command = args.clone()
         command.push("$prefix:$phrase")
         let found = try {
-            parse_results(command_output(program, command[..], 25, 8 * 1024 * 1024)?, source, title)?
+            parse_results(probe_output(program, move command, 25, 8 * 1024 * 1024, cancel)?, source, title)?
         } catch {
+            Cancelled {} => return SourceSearch {},
             RunError { message } => { failure = .Some(move message); continue },
             std.sys.IoError { kind, .. } => { failure = .Some(kind.message()); continue },
         }
@@ -228,14 +290,17 @@ priv fn search_source(program: str, args: Vec<str>, source: str, queries: Vec<st
         // The shared cache accepts whole days. The search record expires after twelve hours.
         let entry = CachedSearch { expires: std.time.wall_ns() / 1_000_000_000 + SEARCH_CACHE_TTL_SECONDS,
             candidates: candidates.clone() }
+        if cancel.is_cancelled() { return SourceSearch {} }
         let _ = (store.put_json(SEARCH_CACHE_NAMESPACE, key, std.json.encode(entry), 1) ?? false)
     }
     SourceSearch { candidates: move candidates, failure: if answered { "" } else { failure ?? "" } }
 }
 
 priv fn search(tools: Tools, settings: Settings, query: str, artist: str, title: str,
-    store: audio_metadata.Cache) -> Vec<Candidate>
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { RunError } {
+    store: audio_metadata.Cache, cancel: std.tasks.CancelSource) -> Vec<Candidate>
+    needs { std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Env, std.sys.Clock, std.tasks.Tasks }
+    fails { RunError, Cancelled } {
+    check_cancel(cancel)?
     let clean = clean_title(title)
     let queries = expand_queries(query, artist, clean)
     let args = yt_base_args(settings.runtime, ["--flat-playlist", "--dump-json", "--quiet"])
@@ -245,10 +310,11 @@ priv fn search(tools: Tools, settings: Settings, query: str, artist: str, title:
     // runs one query at a time with the existing per-extractor limits.
     let completed = std.sync.Mutex.new(Vec.new<SourceSearch>())
     std.tasks.for_n_unordered(sources.len(), 3, |index| {
-        let result = search_source(program, args, sources[index], queries, clean, store)
+        let result = search_source(program, args, sources[index], queries, clean, store, cancel)
         completed.with { mut results => results.push(move result) }
     })
     let results = std.sync.Mutex.into_inner(move completed)
+    check_cancel(cancel)?
     let candidates: Vec<Candidate> = []
     let failures: Vec<str> = []
     for result in results {
