@@ -22,6 +22,7 @@ test: build
     python3 tests/dependency-cancellation.py ./bin/fetch-track
     python3 tests/discovery-cancellation.py ./bin/fetch-track
     python3 tests/post-download-cancellation.py ./bin/fetch-track
+    python3 tests/progress-cancellation.py ./bin/fetch-track
 
 check: typecheck lint test
 

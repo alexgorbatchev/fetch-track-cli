@@ -18,7 +18,7 @@ priv fn with_signal_cancellation<R>(body: (std.tasks.CancelSource) -> R from { b
     defer std.sync.Channel.release(move ready)
     let finished = std.tasks.CancelSource.new()
     defer std.tasks.CancelSource.close(move finished)
-    let result = scope {
+    scope {
         let watch = fork { watch_signals(ready, cancel, finished) }
         defer {
             finished.cancel()
@@ -30,11 +30,9 @@ priv fn with_signal_cancellation<R>(body: (std.tasks.CancelSource) -> R from { b
         started?
         body(cancel)?
     }
-    check_cancel(cancel)?
-    move result
 }
 
-// Keep signal handling outside the blocking work and restore it at the phase boundary.
+// Keep signal handling outside the blocking work and restore it after the watched work finishes.
 priv fn watch_signals(ready: std.sync.Channel<Result<(), std.sys.IoError>>,
     cancel: std.tasks.CancelSource, finished: std.tasks.CancelSource)
     needs { std.sys.ProcSys, std.sys.Signals, std.sys.Stdio } {
@@ -140,7 +138,10 @@ priv fn dependencies(matches: cli.Matches, cmd: cli.CmdId, verb: str, machine: b
     let names = cli.texts(matches, cmd, "names")
     let outcome = DependencyOutcome {}
     let cancelled = try {
-        with_signal_cancellation() { cancel => dependency_outcome(verb, names, cancel, mut outcome)? }?
+        with_signal_cancellation() { cancel =>
+            dependency_outcome(verb, names, cancel, mut outcome)?
+            check_cancel(cancel)?
+        }?
         false
     } catch {
         Cancelled {} | cli_deps.Error.Cancelled => { outcome.error = "cancelled"; true },

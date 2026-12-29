@@ -196,29 +196,41 @@ priv fn domain(matches: cli.Matches, mode: cli_command_kit.Mode) -> u8
         address = std.sys.Env.var("FETCH_TRACK_PROGRESS_TARGET") ?? ""
     }
     if verifying { address = "" }
-    let cancel = std.tasks.CancelSource.new()
-    let (reporter, to_stdout, job_id) = try { open_progress(address, option(matches, cli.ROOT_CMD, "job-id"), cancel)? } catch {
-        RunError { message } => {
-            std.tasks.CancelSource.close(move cancel)
-            return send_error(mode, machine, query, message)
-        },
-    }
-    let progress = Progress { reporter: move reporter, job_id: move job_id, cancel: move cancel }
-    let (result, status) = try {
-        let (result, status, artifact) = with_signal_cancellation() { cancel =>
-            phase(mut progress, "dependencies", 1, "verifying dependencies", options.verbose)?
-            let tools = load_tools(install, cancel)?
-            if verifying {
-                let (report, radio) = verify_target(tools, options, query, cancel, mut progress)?
-                (ExecutionResult { target: query.clone(), verification: .Some(move report) },
-                    if radio && !machine && mode == .Human { 2u8 } else { 0u8 }, Option<Artifact>.None)
-            } else {
-                let (result, artifact) = acquire(tools, options, query, cancel, mut progress)?
-                (move result, 0u8, move artifact)
-            }
+    try {
+        with_signal_cancellation() { cancel =>
+            let progress = open_progress(address, option(matches, cli.ROOT_CMD, "job-id"), cancel)?
+            run_with_progress(query, options, verifying, install, machine, mode, cancel, move progress)
         }?
+    } catch {
+        Cancelled {} => { let _ = send_error(mode, machine, query, "cancelled"); 130u8 },
+        RunError { message } => send_error(mode, machine, query, message),
+        std.sys.IoError { kind, path } => send_error(mode, machine, query, "$path: ${kind.message()}"),
+    }
+}
+
+priv fn run_with_progress(query: str, options: Settings, verifying: bool, install: bool, machine: bool,
+    mode: cli_command_kit.Mode, cancel: std.tasks.CancelSource, move progress: Progress) -> u8
+    needs {
+        std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process,
+        std.sys.Random, std.sys.ProcSys, std.sys.Stdio, std.tasks.Tasks
+    } {
+    let to_stdout = progress.target == .Some(.Stdout)
+    let shares_stdout = to_stdout || progress.target == .Some(.Fd { number: 1 })
+    let shares_stderr = progress.target is .Some(.Stderr | .Fd { number: 2 })
+    let (result, status) = try {
+        phase(mut progress, cancel, "dependencies", 1, "verifying dependencies", options.verbose)?
+        let tools = load_tools(install, cancel)?
+        let (result, status, artifact) = if verifying {
+            let (report, radio) = verify_target(tools, options, query, cancel, mut progress)?
+            (ExecutionResult { target: query.clone(), verification: .Some(move report) },
+                if radio && !machine && mode == .Human { 2u8 } else { 0u8 }, Option<Artifact>.None)
+        } else {
+            let (result, artifact) = acquire(tools, options, query, cancel, mut progress)?
+            (move result, 0u8, move artifact)
+        }
+        check_cancel(cancel)?
         if artifact is .Some(done) {
-            emit(mut progress, Event {
+            emit(mut progress, cancel, Event {
                 kind: "complete", phase: "complete", percent: 100.0, step: .Some(5), total_steps: .Some(5),
                 message: "track acquisition complete", result: .Some(done.clone()),
             })?
@@ -235,18 +247,50 @@ priv fn domain(matches: cli.Matches, mode: cli_command_kit.Mode) -> u8
         err => (ExecutionResult { target: query.clone(), status: "error", error: "$err" }, 1u8),
     }
     if !result.error.is_empty() {
-        let phase_name = progress.phase.clone()
-        try { emit(mut progress, Event { kind: "error", phase: move phase_name, error: result.error.clone() })? } catch {
-            RunError { message } => std.sys.Stdio.eprintln(message),
+        if cancel.is_cancelled() {
+            result.error = "cancelled"
+            status = 130
+        }
+        if !progress.write_failed {
+            let phase_name = progress.phase.clone()
+            try {
+                terminal_delivery(cancel, status == 130) { delivery =>
+                    emit(mut progress, delivery, Event { kind: "error", phase: phase_name.clone(), error: result.error.clone() })?
+                }?
+            } catch {
+                Cancelled {} => { result.error = "cancelled"; status = 130 },
+                RunError { message } => {
+                    if !shares_stderr { std.sys.Stdio.eprintln(message) }
+                },
+            }
         }
     }
-    let closed = try { cli_event_stream.Reporter.close(move progress.reporter)?; true } catch { std.sys.IoError { .. } => false }
-    std.tasks.CancelSource.close(move progress.cancel)
+    let failed_stderr = progress.write_failed && shares_stderr
+    if machine && shares_stdout && !progress.write_failed {
+        try {
+            terminal_delivery(cancel, status == 130) { delivery => write_progress_record(progress.reporter, result, delivery)? }?
+        } catch {
+            Cancelled {} => { result.error = "cancelled"; status = 130 },
+            RunError { message } => {
+                if result.error.is_empty() { result.error = move message; status = 1 }
+            },
+        }
+    }
+    let closed = try { cli_event_stream.Reporter.close(move progress.reporter)?; true } catch {
+        std.sys.IoError { kind, .. } => {
+            if !failed_stderr { std.sys.Stdio.eprintln("could not close progress stream: ${kind.message()}") }
+            false
+        },
+    }
     if !result.error.is_empty() {
-        let _ = send_error(mode, machine, query, result.error)
+        if machine && !shares_stdout {
+            let _ = std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(result)}\n") ?? ()
+        }
+        if !failed_stderr { let _ = cli_command_kit.write(cli_command_kit.failure(mode, result.error)) ?? 1 }
         return status
     }
-    let output = if machine { "${std.json.encode(result)}\n" } else if to_stdout { "" } else { render(result, mode) }
+    let output = if machine { if shares_stdout { "" } else { "${std.json.encode(result)}\n" } }
+        else if to_stdout { "" } else { render(result, mode) }
     try { std.sys.Stdio.write_out_no_sigpipe(output)? } catch { std.sys.IoError { .. } => return 1 }
     if closed { status } else { 1 }
 }

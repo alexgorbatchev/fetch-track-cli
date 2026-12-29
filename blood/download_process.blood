@@ -42,9 +42,9 @@ priv fn terminate_child_group(mut child: std.sys.IoChild)
     }
 }
 
-priv fn download_line(line: [u8], mut path: str, mut progress: Progress)
+priv fn download_line(line: [u8], mut path: str, cancel: std.tasks.CancelSource, mut progress: Progress)
     needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.tasks.Tasks }
-    fails { RunError } {
+    fails { RunError, Cancelled } {
     let text = std.text.from_utf8_lossy(line)
     let path_prefix = "__FETCH_PATH__"
     let progress_prefix = "__FETCH_PROGRESS__"
@@ -62,7 +62,7 @@ priv fn download_line(line: [u8], mut path: str, mut progress: Progress)
         let received = update.downloaded_bytes ?? 0.0
         let percent = if total > 0.0 { 40.0 + std.f64.clamp(received / total, 0.0, 1.0) * 20.0 } else { 40.0 }
         if percent > progress.percent {
-            emit(mut progress, Event { kind: "progress", phase: "download", percent, message: update.status.clone() })?
+            emit(mut progress, cancel, Event { kind: "progress", phase: "download", percent, message: update.status.clone() })?
         }
     }
 }
@@ -128,7 +128,7 @@ priv fn run_download(program: str, move args: Vec<str>, cancel: std.tasks.Cancel
         while offset < bytes.len {
             let line_end = std.bytes.find_byte(bytes, offset, bytes.len, 10u8)
             if line_end == bytes.len && !stdout_eof { break }
-            download_line(bytes[offset..line_end], mut path, mut progress)?
+            download_line(bytes[offset..line_end], mut path, cancel, mut progress)?
             offset = if line_end < bytes.len { line_end + 1 } else { line_end }
         }
         let status = if stdout_eof && stderr_eof { child.wait_within(CHILD_POLL_NS)? } else { child.try_wait()? }

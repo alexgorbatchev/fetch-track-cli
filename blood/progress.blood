@@ -48,54 +48,79 @@ priv struct EventMetadata {
 priv struct Progress {
     reporter: cli_event_stream.Reporter
     job_id: str
-    cancel: std.tasks.CancelSource
+    target: Option<cli_event_stream.Target> = .None
+    write_failed: bool = false
     sequence: u64 = 0
     phase: str = "dependencies"
     percent: f64 = 0.0
 }
 
-priv fn open_progress(address: str, job_id: str, cancel: std.tasks.CancelSource) -> (cli_event_stream.Reporter, bool, str)
+priv fn open_progress(address: str, job_id: str, cancel: std.tasks.CancelSource) -> Progress
     needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Net, std.sys.Dns, std.sys.Random, std.tasks.Tasks }
-    fails { RunError } {
-    if address.is_empty() { return (cli_event_stream.Reporter.inactive(), false, "") }
+    fails { RunError, Cancelled } {
+    if address.is_empty() { return Progress { reporter: cli_event_stream.Reporter.inactive(), job_id: "" } }
     try {
         let target = cli_event_stream.Target.parse(address)?
-        let to_stdout = target == .Stdout
         let id = if job_id.is_empty() { std.enc.hex_str(std.sys.Random.bytes(16)?) } else { job_id.clone() }
         let reporter = cli_event_stream.Reporter.connect(target, cancel)?
-        (move reporter, to_stdout, move id)
+        Progress { reporter: move reporter, job_id: move id, target: .Some(target) }
     } catch {
+        std.tasks.Cancelled {} => fail Cancelled {},
+        cli_event_stream.ConnectTimeout {} => fail error("progress connection timed out"),
         cli_event_stream.InvalidTarget { .. } => fail error("invalid progress destination: $address"),
         std.sys.IoError { kind, .. } => fail error("could not open progress stream: ${kind.message()}"),
         _ => fail error("could not open progress stream"),
     }
 }
 
-priv fn emit(mut progress: Progress, move event: Event)
+priv fn terminal_delivery(cancel: std.tasks.CancelSource, cancelled: bool,
+    body: (std.tasks.CancelSource) -> () from { body } fails E)
+    fails { E } {
+    if !cancelled { return body(cancel)? }
+    // Work interrupted by a signal still gets one bounded terminal write per stream record.
+    let terminal = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move terminal)
+    body(terminal)?
+}
+
+priv fn write_progress_record<T: std.Json>(reporter: view cli_event_stream.Reporter, record: T, cancel: std.tasks.CancelSource)
+    needs { std.os.Libc, cli_event_stream.DescriptorSys, std.tasks.Tasks }
+    fails { RunError, Cancelled } {
+    try {
+        with_timeout(std.time.seconds(1)) { reporter.emit(record, cancel)? }
+    } catch {
+        std.tasks.Cancelled {} => fail Cancelled {},
+        std.tasks.Timeout {} => {
+            check_cancel(cancel)?
+            fail error("progress destination stopped reading")
+        },
+        std.sys.IoError { kind, .. } => fail error("could not write progress event: ${kind.message()}"),
+        _ => fail error("could not write progress event"),
+    }
+}
+
+priv fn emit(mut progress: Progress, cancel: std.tasks.CancelSource, move event: Event)
     needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.tasks.Tasks }
-    fails { RunError } {
+    fails { RunError, Cancelled } {
     if progress.job_id.is_empty() { return }
     event.job_id = progress.job_id.clone()
     event.sequence = progress.sequence + 1
     event.timestamp = std.time.format_rfc3339(std.sys.Clock.wall())
     event.percent = std.num.max(event.percent, progress.percent)
-    try {
-        with_timeout(std.time.seconds(1)) { progress.reporter.emit(event, progress.cancel)? }
-    } catch {
-        std.tasks.Timeout {} => fail error("progress destination stopped reading"),
-        std.sys.IoError { kind, .. } => fail error("could not write progress event: ${kind.message()}"),
-        _ => fail error("could not write progress event"),
-    }
+    // The transport can have written a partial record. Never send another on failure.
+    progress.write_failed = true
+    write_progress_record(progress.reporter, event, cancel)?
+    progress.write_failed = false
     progress.sequence = event.sequence
     progress.percent = event.percent
     if event.kind == "phase_start" { progress.phase = move event.phase }
 }
 
-priv fn phase(mut progress: Progress, name: str, step: u64, message: str, verbose: bool)
+priv fn phase(mut progress: Progress, cancel: std.tasks.CancelSource, name: str, step: u64, message: str, verbose: bool)
     needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks }
-    fails { RunError } {
+    fails { RunError, Cancelled } {
     if verbose { std.sys.Stdio.eprintln(message) }
-    emit(mut progress, Event {
+    emit(mut progress, cancel, Event {
         kind: "phase_start", phase: name.clone(), step: .Some(step), total_steps: .Some(5),
         message: message.clone(), percent: (step - 1).to_f64() * 20.0,
     })?
