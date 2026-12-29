@@ -119,7 +119,11 @@ with subprocess.Popen([sys.executable, "-c", code, str(root)]) as child:
 PY_FIXTURE
         fi
         file=${pattern%/*}/Ada\ -\ First.${FIXTURE_EXT:-flac}
-        if [ "${FIXTURE_ESCAPE:-0}" = 1 ]; then file=$FIXTURE_AUDIO; else cp "$FIXTURE_AUDIO" "$file"; fi
+        case "${FIXTURE_ESCAPE:-0}" in
+            1) file=$FIXTURE_AUDIO ;;
+            symlink) ln -s "$FIXTURE_AUDIO" "$file" ;;
+            *) cp "$FIXTURE_AUDIO" "$file"; chmod 640 "$file" ;;
+        esac
         printf '__FETCH_PROGRESS__{"status":"finished","downloaded_bytes":50,"total_bytes":50}\n'
         printf '__FETCH_PATH__"%s"\n' "$file"
         ;;
@@ -213,6 +217,73 @@ if [ -n "${FETCH_TRACK_RUST_CLI:-}" ]; then
     jq -S . "$tmp/verify.json" >"$tmp/blood-verify.json"
     cmp "$tmp/rust-verify.json" "$tmp/blood-verify.json"
 fi
+
+# A caller can change directories before opening the artifact reported by the CLI.
+mkdir -p "$tmp/caller" "$tmp/reader" "$tmp/alias-target/subdir"
+ln -s "$tmp/alias-target/subdir" "$tmp/caller/alias"
+direct=http://127.0.0.1:9/audio
+check_output_dir() {
+    expected=$1
+    shift
+    (cd "$tmp/caller" && "$cli" --no-cache --skip-verify --skip-metadata \
+        --json --progress-target stdout "$@" -- "$direct") >"$tmp/path-result.jsonl"
+    artifact=$(jq -ser '
+        .[-1] as $result |
+        select($result.status == "success") |
+        select(any(.[]; .type == "complete" and .result.path == $result.output_file)) |
+        $result.output_file
+    ' "$tmp/path-result.jsonl")
+    (cd "$tmp/reader" && cmp "$FIXTURE_AUDIO" "$artifact" && test "$expected" -ef "$artifact")
+}
+
+check_output_dir "$tmp/caller/tracks/Ada - First.flac" --out-dir ./tracks
+test -n "$(find "$tmp/caller/tracks/Ada - First.flac" -perm 0640)"
+check_output_dir "$tmp/caller/Ada - First.flac"
+check_output_dir "$tmp/caller/Ada - First (1).flac" --out-dir .
+check_output_dir "$tmp/caller/plain/Ada - First.flac" --out-dir plain
+ln -s "$tmp/absent" "$tmp/caller/plain/Ada - First (1).flac"
+check_output_dir "$tmp/caller/plain/Ada - First (2).flac" --out-dir plain
+test -L "$tmp/caller/plain/Ada - First (1).flac"
+check_output_dir "$tmp/caller/tracks/nested/Ada - First.flac" --out-dir tracks/nested
+check_output_dir "$tmp/parent/Ada - First.flac" --out-dir ../parent
+check_output_dir "$tmp/alias-target/subdir/Ada - First.flac" --out-dir alias
+check_output_dir "$tmp/alias-target/up/Ada - First.flac" --out-dir alias/../up
+
+ln -s "$tmp/absent" "$tmp/caller/dangling"
+ln -s loop "$tmp/caller/loop"
+touch "$tmp/caller/file"
+for invalid in '' dangling loop file file/subdir; do
+    before=$(grep -c '^download ' "$FIXTURE_LOG")
+    status=0
+    (cd "$tmp/caller" && "$cli" --no-cache --skip-verify --skip-metadata \
+        --json --out-dir "$invalid" -- "$direct") >"$tmp/path-error.json" 2>"$tmp/path-error" || status=$?
+    test "$status" -eq 1
+    jq -e '.status == "error" and (has("output_file") | not)' "$tmp/path-error.json" >/dev/null
+    test "$before" -eq "$(grep -c '^download ' "$FIXTURE_LOG")"
+done
+test ! -e "$tmp/absent"
+test -L "$tmp/caller/dangling"
+
+mkdir "$tmp/verify-cwd"
+(cd "$tmp/verify-cwd" && "$cli" track verify --json "$direct") >"$tmp/verify-url.json"
+jq -Se '.verification' "$tmp/verify-url.json" >"$tmp/url-report.json"
+jq -Se '.verification' "$tmp/verify.json" >"$tmp/file-report.json"
+cmp "$tmp/url-report.json" "$tmp/file-report.json"
+test -z "$(find "$tmp/verify-cwd" -mindepth 1 -print)"
+if [ -n "${FETCH_TRACK_RUST_CLI:-}" ]; then
+    (cd "$tmp/verify-cwd" && "$FETCH_TRACK_RUST_CLI" track verify --json "$direct") >"$tmp/rust-url.json"
+    jq -S . "$tmp/rust-url.json" >"$tmp/rust-url-sorted.json"
+    jq -S . "$tmp/verify-url.json" >"$tmp/verify-url-sorted.json"
+    cmp "$tmp/rust-url-sorted.json" "$tmp/verify-url-sorted.json"
+    test -z "$(find "$tmp/verify-cwd" -mindepth 1 -print)"
+fi
+status=0
+(cd "$tmp/verify-cwd" && FIXTURE_ESCAPE=symlink "$cli" track verify --json "$direct") \
+    >"$tmp/verify-link.json" 2>"$tmp/verify-link" || status=$?
+test "$status" -eq 1
+jq -e '.status == "error" and (.error | contains("non-regular output file"))' "$tmp/verify-link.json" >/dev/null
+test -z "$(find "$tmp/verify-cwd" -mindepth 1 -print)"
+test -z "$(find "$tmp/caller" "$tmp/parent" "$tmp/alias-target" -name '*.blood-tmp-*' -o -name '.audio-metadata-*')"
 
 mkdir "$tmp/signals"
 FIXTURE_SIGNALS="$tmp/signals" "$cli" --out-dir "$tmp/cancel" --sources youtube --skip-verify --skip-metadata \

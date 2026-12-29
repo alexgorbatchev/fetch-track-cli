@@ -87,7 +87,7 @@ priv fn resolver(tools: Tools, store: audio_metadata.Cache) -> audio_metadata.Re
     }
 }
 
-priv fn attempt(tools: Tools, settings: Settings, candidate: Candidate, stage: str, confirm: bool,
+priv fn attempt(tools: Tools, settings: Settings, candidate: Candidate, stage: str, out_dir: str, confirm: bool,
     wanted_artist: str, wanted_title: str, store: audio_metadata.Cache, mut progress: Progress) -> str
     needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Signals, std.sys.Stdio, std.sys.Random, std.tasks.Tasks }
     fails { RunError, std.sys.IoError, audio_metadata.Error, Cancelled } {
@@ -100,11 +100,11 @@ priv fn attempt(tools: Tools, settings: Settings, candidate: Candidate, stage: s
             fail error("acoustic fingerprint identified another recording: ${found.artist} - ${found.title}")
         }
     }
-    audio_metadata.clean_output(path, settings.out_dir, audio_metadata.CancellationToken {})?
+    audio_metadata.clean_output(path, out_dir, audio_metadata.CancellationToken {})?
 }
 
-priv fn enrich(tools: Tools, store: audio_metadata.Cache, settings: Settings, wanted_artist: str, wanted_title: str,
-    url: str, mut artifact: Artifact, mut progress: Progress) -> Option<ResultMetadata>
+priv fn enrich(tools: Tools, store: audio_metadata.Cache, wanted_artist: str, wanted_title: str,
+    url: str, mut artifact: Artifact, out_dir: str, mut progress: Progress) -> Option<ResultMetadata>
     needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process,
         std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
     fails { RunError } {
@@ -147,7 +147,7 @@ priv fn enrich(tools: Tools, store: audio_metadata.Cache, settings: Settings, wa
             step: .Some(5), total_steps: .Some(5), percent: 89.5,
         })?
     }
-    let tagged = try { audio_metadata.apply(tools.media, artifact.path, metadata, settings.out_dir, art, token)? } catch {
+    let tagged = try { audio_metadata.apply(tools.media, artifact.path, metadata, out_dir, art, token)? } catch {
         _ => { std.sys.Stdio.eprintln("WARN: tagging failed; the downloaded master was kept"); "" },
     }
     artifact.source = metadata.provider.clone()
@@ -233,13 +233,23 @@ priv fn acquire(tools: Tools, settings: Settings, query: str, mut progress: Prog
         ranked.push(Candidate { title: title.clone(), url: url.clone() })
     }
     std.sys.Fs.make_dir_all(settings.out_dir)?
+    // TempDir requires an absolute base. Preserve the requested components for publication.
+    let out_dir = if std.path.OsPath.from_str(settings.out_dir).is_absolute() {
+        settings.out_dir.clone()
+    } else {
+        let cwd = std.sys.Fs.resolve(".")?
+        let relative = settings.out_dir
+        if relative == "." { move cwd }
+        else if relative.starts_with("./") && !relative.starts_with(".//") { std.path.join(cwd, relative[2..].clone()) }
+        else { std.path.join(cwd, relative) }
+    }
     let fixed = !url.is_empty() || !settings.candidate_url.is_empty() || settings.interactive
     let path = ""
     let failure = "no matching candidate found"
     let selected = ranked[index].clone()
     for offset in index..(if fixed { index + 1 } else { ranked.len() }) {
         let item = ranked[offset]
-        let temp = std.r#test.TempDir.new_in(settings.out_dir, "fetch-track-download")?
+        let temp = std.r#test.TempDir.new_in(out_dir, "fetch-track-download")?
         defer std.r#test.TempDir.close_quiet(move temp)
         let stage = std.sys.Fs.resolve(temp.path())?
         if count.is_some() {
@@ -247,7 +257,7 @@ priv fn acquire(tools: Tools, settings: Settings, query: str, mut progress: Prog
         }
         if offset == index { phase(mut progress, "download", 3, "downloading audio stream", settings.verbose)? }
         path = try {
-            attempt(tools, settings, item, stage, settings.confirm_fingerprint && url.is_empty(), artist, title, store, mut progress)?
+            attempt(tools, settings, item, stage, out_dir, settings.confirm_fingerprint && url.is_empty(), artist, title, store, mut progress)?
         } catch {
             RunError { message } => { failure = move message; continue },
             std.sys.IoError { kind, .. } => { failure = kind.message(); continue },
@@ -278,7 +288,7 @@ priv fn acquire(tools: Tools, settings: Settings, query: str, mut progress: Prog
     }
     let metadata: Option<ResultMetadata> = if settings.skip_metadata { .None } else {
         phase(mut progress, "metadata", 5, "enriching metadata & cover art", settings.verbose)?
-        enrich(tools, store, settings, artist, title, selected.url, mut artifact, mut progress)?
+        enrich(tools, store, artist, title, selected.url, mut artifact, out_dir, mut progress)?
     }
     emit(mut progress, Event {
         kind: "complete", phase: "complete", percent: 100.0, step: .Some(5), total_steps: .Some(5),

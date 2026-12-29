@@ -13,7 +13,7 @@ blood/bin/fetch-track track verify ./generated.flac
 just blood check
 ```
 
-The check runs the frozen build and linter, plus behavioral tests using generated audio, an extractor fixture, and stubbed provider responses. The tests need Bash, jq, Python 3, FFmpeg, and ffprobe. Set `FETCH_MIX_CLI` to an absolute path to the compiled Blood fetch-mix binary to exercise both compiled programs against a loopback tracklist. Set `FETCH_TRACK_RUST_CLI` to an absolute path to Rust fetch-track 1.13.1 to compare candidate ranking, cache behavior, extractor client order and download fallback, selection, and generated-tone verification against that release. Blood 0.0.25 does not provide a measured source-line coverage result for this port. The 90% line-coverage threshold is unverified.
+The check runs the frozen build and linter, plus behavioral tests using generated audio, an extractor fixture, and stubbed provider responses. The tests need Bash, jq, Python 3, FFmpeg, and ffprobe. Set `FETCH_MIX_CLI` to an absolute path to the compiled Blood fetch-mix binary to exercise both compiled programs against a loopback tracklist. Set `FETCH_TRACK_RUST_CLI` to an absolute path to Rust fetch-track 1.13.1 to compare candidate ranking, cache behavior, extractor client order and download fallback, selection, and generated-tone verification from a file and a loopback URL against that release. Blood 0.0.25 does not provide a measured source-line coverage result for this port. The 90% line-coverage threshold is unverified.
 
 ## Acquisition contract
 
@@ -23,6 +23,8 @@ Use the following argument shape when calling from fetch-mix.
 fetch-track --out-dir ./tracks --sources youtube --skip-verify --skip-metadata \
     --json --progress-target stdout -- 'Artist - Track Title'
 ```
+
+Relative output directories are resolved against the caller's working directory. JSON results and events report absolute output paths so another process can open them from its own working directory.
 
 Progress on stdout is NDJSON and ends with the acquisition result. The `candidate_selected` event carries `candidate.url`, and the `complete` event carries `result.path`, `duration_seconds`, `bandwidth_hz`, and `suggested_gain_db` even when verification and tagging are skipped. The CLI keeps the source codec and stream-copies packets when changing containers. The smoke tests verify candidate selection, event ordering, numbered collisions, packet preservation, metadata and attached artwork, and output containment.
 

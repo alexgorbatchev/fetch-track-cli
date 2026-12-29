@@ -219,7 +219,8 @@ priv fn verify_target(tools: Tools, options: Settings, target: str, mut progress
     fails { RunError, std.sys.IoError, audio_metadata.Error, Cancelled } {
     let url = source_url(target)
     if url.is_empty() { return verify_file(tools, target, options.minimum)? }
-    let stage = std.r#test.TempDir.new_in(".", "fetch-track-verify")?
+    let cwd = std.sys.Fs.resolve(".")?
+    let stage = std.r#test.TempDir.new_in(cwd, "fetch-track-verify")?
     defer std.r#test.TempDir.close_quiet(move stage)
     let path = download(tools, options, Candidate { url: move url }, std.sys.Fs.resolve(stage.path())?, mut progress)?
     verify_file(tools, path, options.minimum)?
