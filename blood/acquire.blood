@@ -6,9 +6,9 @@ priv fn file_stem(path: str) -> str {
     if ext.is_empty() { name.clone() } else { name[..name.len() - ext.len() - 1].clone() }
 }
 
-priv fn extract_audio(tools: Tools, settings: Settings, candidate: Candidate, stage: str, mut progress: Progress) -> (str, str)
+priv fn extract_audio(tools: Tools, settings: Settings, candidate: Candidate, stage: str, cancel: std.tasks.CancelSource, mut progress: Progress) -> (str, str)
     needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process,
-        std.sys.ProcSys, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
+        std.sys.ProcSys, std.tasks.Tasks }
     fails { RunError, std.sys.IoError, Cancelled } {
     let url = candidate.url.clone()
     let .Some(host) = http_host(url) else { fail error("expected an HTTP(S) download URL without credentials") }
@@ -17,10 +17,9 @@ priv fn extract_audio(tools: Tools, settings: Settings, candidate: Candidate, st
     let clients: Vec<str> = if youtube {
         ["ios,android,web", "android_creator,web", "mweb,web", ""]
     } else { [""] }
-    let signals = std.sys.Signals.open([.Int, .Term])?
-    defer close_signals(move signals)
     let deadline = std.sys.Clock.now() + DOWNLOAD_TIMEOUT_SECONDS * 1_000_000_000
     for index in 0u64..clients.len() {
+        check_cancel(cancel)?
         let client = clients[index]
         let directory = std.path.join(stage, "$index")
         std.sys.Fs.make_dir_all(directory)?
@@ -34,7 +33,7 @@ priv fn extract_audio(tools: Tools, settings: Settings, candidate: Candidate, st
             flags.push("youtube:player_client=$client")
         }
         let args = yt_args(settings.runtime, flags[..], url)
-        let path = try { run_download(tools.yt, move args, signals, deadline, mut progress)? } catch {
+        let path = try { run_download(tools.yt, move args, cancel, deadline, mut progress)? } catch {
             ExtractorExit { message, retryable } => {
                 if retryable && index + 1 < clients.len() { continue }
                 fail error(message)
@@ -46,15 +45,15 @@ priv fn extract_audio(tools: Tools, settings: Settings, candidate: Candidate, st
     fail error("yt-dlp failed")
 }
 
-priv fn download(tools: Tools, settings: Settings, candidate: Candidate, stage: str, mut progress: Progress) -> str
-    needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
+priv fn download(tools: Tools, settings: Settings, candidate: Candidate, stage: str, cancel: std.tasks.CancelSource, mut progress: Progress) -> str
+    needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.tasks.Tasks }
     fails { RunError, std.sys.IoError, audio_metadata.Error, Cancelled } {
-    let (path, directory) = extract_audio(tools, settings, candidate, stage, mut progress)?
+    let (path, directory) = extract_audio(tools, settings, candidate, stage, cancel, mut progress)?
     if path.is_empty() { fail error("yt-dlp did not report its output path") }
     if std.sys.Fs.lstat(path)?.kind != .File { fail error("yt-dlp reported a non-regular output file") }
     let resolved = std.sys.Fs.resolve(path)?
     if !resolved.starts_with("$directory/") { fail error("yt-dlp output escaped the download directory") }
-    let info = audio_metadata.inspect(tools.media, resolved, audio_metadata.CancellationToken {})?
+    let info = audio_metadata.inspect(tools.media, resolved, audio_metadata.CancellationToken {}, .Some(cancel))?
     let ext = match info.codec {
         "aac" | "alac" => "m4a",
         "opus" => "opus",
@@ -65,8 +64,8 @@ priv fn download(tools: Tools, settings: Settings, candidate: Candidate, stage: 
     }
     if (std.path.extension_view(resolved) ?? "") == ext { return move resolved }
     let file = std.path.join(directory, "${file_stem(resolved)}.$ext")
-    let _ = command_output(tools.media.ffmpeg, ["-nostdin", "-v", "error", "-n", "-protocol_whitelist", "file,pipe",
-        "-i", "file:$resolved", "-map", "0:a:0", "-c:a", "copy", "file:$file"], 60, 1024 * 1024)?
+    let _ = capture_command(tools.media.ffmpeg, ["-nostdin", "-v", "error", "-n", "-protocol_whitelist", "file,pipe",
+        "-i", "file:$resolved", "-map", "0:a:0", "-c:a", "copy", "file:$file"], 60, 1024 * 1024, cancel)?
     move file
 }
 
@@ -88,26 +87,27 @@ priv fn resolver(tools: Tools, store: audio_metadata.Cache) -> audio_metadata.Re
 }
 
 priv fn attempt(tools: Tools, settings: Settings, candidate: Candidate, stage: str, out_dir: str, confirm: bool,
-    wanted_artist: str, wanted_title: str, store: audio_metadata.Cache, mut progress: Progress) -> str
-    needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Signals, std.sys.Stdio, std.sys.Random, std.tasks.Tasks }
+    wanted_artist: str, wanted_title: str, store: audio_metadata.Cache,
+    cancel: std.tasks.CancelSource, mut progress: Progress) -> str
+    needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.tasks.Tasks }
     fails { RunError, std.sys.IoError, audio_metadata.Error, Cancelled } {
-    let path = download(tools, settings, candidate, stage, mut progress)?
+    let path = download(tools, settings, candidate, stage, cancel, mut progress)?
     if confirm {
-        let match_result = resolver(tools, store).identify(path, audio_metadata.CancellationToken {}, |_| true)?
+        let match_result = resolver(tools, store).identify(path, audio_metadata.CancellationToken {}, |_| true, .Some(cancel))?
         if match_result.metadata is .Some(found)
             && (!audio_metadata.artists_related(found.artist, wanted_artist)
                 || !titles_related(found.title, wanted_title)) {
             fail error("acoustic fingerprint identified another recording: ${found.artist} - ${found.title}")
         }
     }
-    audio_metadata.clean_output(path, out_dir, audio_metadata.CancellationToken {})?
+    audio_metadata.clean_output(path, out_dir, audio_metadata.CancellationToken {}, .Some(cancel))?
 }
 
 priv fn enrich(tools: Tools, store: audio_metadata.Cache, wanted_artist: str, wanted_title: str,
-    url: str, mut artifact: Artifact, out_dir: str, mut progress: Progress) -> Option<ResultMetadata>
+    url: str, mut artifact: Artifact, out_dir: str, cancel: std.tasks.CancelSource, mut progress: Progress) -> Option<ResultMetadata>
     needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process,
         std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
-    fails { RunError } {
+    fails { RunError, Cancelled } {
     let lookup = resolver(tools, store)
     let token = audio_metadata.CancellationToken {}
     let stem = file_stem(artifact.path)
@@ -117,13 +117,15 @@ priv fn enrich(tools: Tools, store: audio_metadata.Cache, wanted_artist: str, wa
     let metadata = try {
         lookup.resolve(artifact.path, audio_metadata.ResolveQuery {
             text: "$artist $title", artist: artist.clone(), title: title.clone(),
-        }, token)?
+        }, token, .Some(cancel))?
     } catch {
+        audio_metadata.Error.Cancelled => fail Cancelled {},
         _ => {
             std.sys.Stdio.eprintln("WARN: metadata lookup failed; the downloaded master was kept")
             return .None
         },
     }
+    check_cancel(cancel)?
     metadata.audio_source_url = url.clone()
     metadata.fetched_at = std.time.format_rfc3339(std.sys.Clock.wall())
     let year = metadata.release_year()
@@ -137,17 +139,20 @@ priv fn enrich(tools: Tools, store: audio_metadata.Cache, wanted_artist: str, wa
         }),
     })?
     let art: Option<Vec<u8>> = if metadata.cover_url.is_empty() { .None } else {
-        try { .Some(lookup.artwork(metadata.cover_url, token)?) } catch {
+        try { .Some(lookup.artwork(metadata.cover_url, token, false, .Some(cancel))?) } catch {
+            audio_metadata.Error.Cancelled => fail Cancelled {},
             _ => { std.sys.Stdio.eprintln("WARN: artwork lookup failed"); .None },
         }
     }
+    check_cancel(cancel)?
     if art.is_some() {
         emit(mut progress, Event {
             kind: "artwork_downloaded", phase: "metadata", subphase: "artwork",
             step: .Some(5), total_steps: .Some(5), percent: 89.5,
         })?
     }
-    let tagged = try { audio_metadata.apply(tools.media, artifact.path, metadata, out_dir, art, token)? } catch {
+    let tagged = try { audio_metadata.apply(tools.media, artifact.path, metadata, out_dir, art, token, .Some(cancel))? } catch {
+        audio_metadata.Error.Cancelled => fail Cancelled {},
         _ => { std.sys.Stdio.eprintln("WARN: tagging failed; the downloaded master was kept"); "" },
     }
     artifact.source = metadata.provider.clone()
@@ -162,6 +167,7 @@ priv fn enrich(tools: Tools, store: audio_metadata.Cache, wanted_artist: str, wa
             }
             artifact.path = tagged.clone()
         }
+        check_cancel(cancel)?
         emit(mut progress, Event {
             kind: "tagged", phase: "metadata", subphase: "complete", percent: 99.0,
             step: .Some(5), total_steps: .Some(5), result: .Some(artifact.clone()),
@@ -233,18 +239,18 @@ priv fn prepare_candidates(tools: Tools, settings: Settings, query: str, url: st
     (move ranked, move artist, move title, index)
 }
 
-priv fn acquire(tools: Tools, settings: Settings, query: str, mut progress: Progress) -> ExecutionResult
+priv fn acquire(tools: Tools, settings: Settings, query: str, cancel: std.tasks.CancelSource,
+    mut progress: Progress) -> (ExecutionResult, Option<Artifact>)
     needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process,
-        std.sys.ProcSys, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
+        std.sys.ProcSys, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
     fails { RunError, std.sys.IoError, Cancelled } {
     let store = cache(settings.no_cache)
     let url = source_url(query)
-    let (ranked, artist, title, index) = with_signal_cancellation() {
-        cancel => prepare_candidates(tools, settings, query, url, store, cancel, mut progress)?
-    }?
+    let (ranked, artist, title, index) = prepare_candidates(tools, settings, query, url, store, cancel, mut progress)?
+    check_cancel(cancel)?
     if settings.list_candidates {
         let count: Option<u64> = if ranked.is_empty() { .None } else { .Some(ranked.len()) }
-        return ExecutionResult { target: query.clone(), status: "candidates", candidate_count: count, candidates: move ranked }
+        return (ExecutionResult { target: query.clone(), status: "candidates", candidate_count: count, candidates: move ranked }, .None)
     }
     let count: Option<u64> = if ranked.is_empty() { .None } else { .Some(ranked.len()) }
     if ranked.is_empty() {
@@ -266,6 +272,7 @@ priv fn acquire(tools: Tools, settings: Settings, query: str, mut progress: Prog
     let failure = "no matching candidate found"
     let selected = ranked[index].clone()
     for offset in index..(if fixed { index + 1 } else { ranked.len() }) {
+        check_cancel(cancel)?
         let item = ranked[offset]
         let temp = std.r#test.TempDir.new_in(out_dir, "fetch-track-download")?
         defer std.r#test.TempDir.close_quiet(move temp)
@@ -275,24 +282,27 @@ priv fn acquire(tools: Tools, settings: Settings, query: str, mut progress: Prog
         }
         if offset == index { phase(mut progress, "download", 3, "downloading audio stream", settings.verbose)? }
         path = try {
-            attempt(tools, settings, item, stage, out_dir, settings.confirm_fingerprint && url.is_empty(), artist, title, store, mut progress)?
+            attempt(tools, settings, item, stage, out_dir, settings.confirm_fingerprint && url.is_empty(), artist, title, store, cancel, mut progress)?
         } catch {
             RunError { message } => { failure = move message; continue },
             std.sys.IoError { kind, .. } => { failure = kind.message(); continue },
-            Cancelled {} => fail Cancelled {},
+            Cancelled {} | audio_metadata.Error.Cancelled => fail Cancelled {},
             err => { failure = "$err"; continue },
         }
         selected = item.clone()
         break
     }
+    check_cancel(cancel)?
     if path.is_empty() { fail error(failure) }
     let artifact = Artifact { path: move path }
     let verification: Option<Verification> = if settings.skip_verify { .None } else {
         phase(mut progress, "verify", 4, "running audio quality & spectrum inspection", settings.verbose)?
-        try { .Some(verify_file(tools, artifact.path, settings.minimum)?.0) } catch {
+        try { .Some(verify_file(tools, artifact.path, settings.minimum, cancel)?.0) } catch {
+            Cancelled {} | audio_metadata.Error.Cancelled => fail Cancelled {},
             _ => { std.sys.Stdio.eprintln("WARN: audio quality inspection failed; the downloaded master was kept"); .None },
         }
     }
+    check_cancel(cancel)?
     if verification is .Some(report) {
         artifact.duration_seconds = report.duration_seconds
         artifact.bandwidth_hz = report.bandwidth_hz
@@ -306,13 +316,9 @@ priv fn acquire(tools: Tools, settings: Settings, query: str, mut progress: Prog
     }
     let metadata: Option<ResultMetadata> = if settings.skip_metadata { .None } else {
         phase(mut progress, "metadata", 5, "enriching metadata & cover art", settings.verbose)?
-        enrich(tools, store, artist, title, selected.url, mut artifact, out_dir, mut progress)?
+        enrich(tools, store, artist, title, selected.url, mut artifact, out_dir, cancel, mut progress)?
     }
-    emit(mut progress, Event {
-        kind: "complete", phase: "complete", percent: 100.0, step: .Some(5), total_steps: .Some(5),
-        message: "track acquisition complete", result: .Some(artifact.clone()),
-    })?
-    ExecutionResult { target: query.clone(), candidate_count: count,
+    (ExecutionResult { target: query.clone(), candidate_count: count,
         selected_candidate: if count.is_some() { .Some(move selected) } else { .None },
-        output_file: move artifact.path, verification: move verification, metadata: move metadata }
+        output_file: artifact.path.clone(), verification: move verification, metadata: move metadata }, .Some(move artifact))
 }

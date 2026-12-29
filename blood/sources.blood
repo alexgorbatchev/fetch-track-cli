@@ -20,15 +20,15 @@ priv fn capture_stdout(move output: std.sys.BytesOutput, program: str, seconds: 
     move output.stdout
 }
 
-priv fn probe_output(program: str, move args: Vec<str>, seconds: u64, limit: u64,
+priv fn capture_command(program: str, args: [str], seconds: u64, limit: u64,
     cancel: std.tasks.CancelSource) -> Vec<u8>
     needs { std.sys.Clock, std.sys.Process, std.sys.ProcSys }
     fails { RunError, std.sys.IoError, Cancelled } {
     check_cancel(cancel)?
-    if std.os.target() is .Windows { return command_output(program, args[..], seconds, limit)? }
+    if std.os.target() is .Windows { return command_output(program, args, seconds, limit)? }
 
     let command = std.sys.command(program)
-    command.args = move args
+    command.args = args.to_vec()
     let deadline = std.sys.Clock.now() + seconds * 1_000_000_000
     let options = std.sys.SpawnOptions.piped()
     options.stdin = .Null
@@ -45,7 +45,7 @@ priv fn probe_output(program: str, move args: Vec<str>, seconds: u64, limit: u64
     loop {
         check_cancel(cancel)?
         let remaining = deadline.saturating_sub(std.sys.Clock.now())
-        if remaining == 0 { fail error("yt-dlp timed out after $seconds seconds") }
+        if remaining == 0 { return capture_stdout(std.sys.BytesOutput { status: .Unknown, stdout: [], timed_out: true }, program, seconds)? }
         let wait = std.num.min(remaining, CHILD_POLL_NS)
         if !stdout_eof {
             stdout_eof = try { child.read_stdout_within(mut stdout, wait)? == 0 } catch {
@@ -59,7 +59,7 @@ priv fn probe_output(program: str, move args: Vec<str>, seconds: u64, limit: u64
                 err => fail err,
             }
         }
-        if stdout.len() > limit || stderr.len() > limit { fail error("yt-dlp exceeded its output limit") }
+        if stdout.len() > limit || stderr.len() > limit { return capture_stdout(std.sys.BytesOutput { status: .Unknown, stdout: [], truncated: true }, program, seconds)? }
         if stdout_eof && stderr_eof {
             if child.wait_within(wait)? is .Some(status) {
                 check_cancel(cancel)?
@@ -160,7 +160,7 @@ priv fn direct_candidate(tools: Tools, settings: Settings, url: str, store: audi
         if decoded is .Some(candidate) { return candidate.clone() }
     }
     let args = yt_args(settings.runtime, ["--quiet", "--dump-single-json"], url)
-    let bytes = probe_output(tools.yt, move args, 30, 4 * 1024 * 1024, cancel)?
+    let bytes = capture_command(tools.yt, args[..], 30, 4 * 1024 * 1024, cancel)?
     let document = try { std.json.Doc.parse_bytes(bytes[..])? } catch {
         std.json.Bad { .. } => fail error("invalid yt-dlp URL metadata"),
     }
@@ -277,7 +277,7 @@ priv fn search_source(program: str, args: Vec<str>, source: str, queries: Vec<st
         let command = args.clone()
         command.push("$prefix:$phrase")
         let found = try {
-            parse_results(probe_output(program, move command, 25, 8 * 1024 * 1024, cancel)?, source, title)?
+            parse_results(capture_command(program, command[..], 25, 8 * 1024 * 1024, cancel)?, source, title)?
         } catch {
             Cancelled {} => return SourceSearch {},
             RunError { message } => { failure = .Some(move message); continue },

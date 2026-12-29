@@ -10,7 +10,7 @@ priv fn median(values: [f64]) -> f64 {
     ordered[ordered.len() / 2]
 }
 
-priv fn bands(samples: [f32], rate: u64) -> Vec<f64> {
+priv fn bands(samples: [f32], rate: u64, cancel: std.tasks.CancelSource) -> Vec<f64> fails { Cancelled } {
     let count = rate / 2 / BAND_HZ
     let power: Vec<f64> = []
     let real: Vec<f64> = []
@@ -42,6 +42,7 @@ priv fn bands(samples: [f32], rate: u64) -> Vec<f64> {
     let frames = 0u64
     let start = 0u64
     while start <= last {
+        check_cancel(cancel)?
         for i in 0u64..FRAME_SIZE {
             real[reversed[i]] = if i < size { samples[start + i].to_f64() * window[i] } else { 0.0 }
             imag[i] = 0.0
@@ -92,8 +93,8 @@ priv fn average_band(levels: [f64], low_hz: f64, high_hz: f64) -> f64 {
     median(levels[low..high])
 }
 
-priv fn cutoff(samples: [f32], rate: u64) -> u32 {
-    let levels = bands(samples, rate)
+priv fn cutoff(samples: [f32], rate: u64, cancel: std.tasks.CancelSource) -> u32 fails { Cancelled } {
+    let levels = bands(samples, rate, cancel)?
     if levels.is_empty() { return 0 }
     let loudest = -300.0
     for level in levels { loudest = std.num.max(loudest, level) }
@@ -125,13 +126,14 @@ priv fn radio_edit(title: str) -> bool {
 
 priv fn decibels(amplitude: f64) -> f64 { 20.0 * std.f64.log10(amplitude + 1.0e-9) }
 
-priv fn opus_bitrate(tools: Tools, path: str, duration: f64) -> u32
-    needs { std.sys.Process } fails { RunError, std.sys.IoError } {
-    let bytes = command_output(tools.media.ffprobe, ["-v", "error", "-protocol_whitelist", "file,pipe", "-select_streams", "a:0",
-        "-show_entries", "packet=size,duration_time", "-of", "compact=p=0", "file:$path"], 60, 32 * 1024 * 1024)?
+priv fn opus_bitrate(tools: Tools, path: str, duration: f64, cancel: std.tasks.CancelSource) -> u32
+    needs { std.sys.Clock, std.sys.Process, std.sys.ProcSys } fails { RunError, std.sys.IoError, Cancelled } {
+    let bytes = capture_command(tools.media.ffprobe, ["-v", "error", "-protocol_whitelist", "file,pipe", "-select_streams", "a:0",
+        "-show_entries", "packet=size,duration_time", "-of", "compact=p=0", "file:$path"], 60, 32 * 1024 * 1024, cancel)?
     let bits = 0u64
     let seconds = 0.0
     for line in std.text.from_utf8_lossy(bytes).split("\n") {
+        check_cancel(cancel)?
         for field in line.split("|") {
             if field.starts_with("size=") {
                 bits += (try { std.num.parse_u64(field[5..])? } catch { std.Malformed {} | std.Overflow {} => 0 }) * 8
@@ -145,18 +147,19 @@ priv fn opus_bitrate(tools: Tools, path: str, duration: f64) -> u32
     if seconds <= 0.0 { 0 } else { std.f64.round(bits.to_f64() / seconds).to_u32() }
 }
 
-priv fn verify_file(tools: Tools, path: str, minimum: u32) -> (Verification, bool)
-    needs { std.sys.Process } fails { RunError, std.sys.IoError, audio_metadata.Error } {
-    let info = audio_metadata.inspect(tools.media, path, audio_metadata.CancellationToken {})?
+priv fn verify_file(tools: Tools, path: str, minimum: u32, cancel: std.tasks.CancelSource) -> (Verification, bool)
+    needs { std.sys.Clock, std.sys.Process, std.sys.ProcSys } fails { RunError, std.sys.IoError, audio_metadata.Error, Cancelled } {
+    let info = audio_metadata.inspect(tools.media, path, audio_metadata.CancellationToken {}, .Some(cancel))?
     let rate = std.num.min(48_000u32, info.sample_rate_hz).to_u64()
     if rate < 2 { fail error("no audio stream with a sample rate") }
     let seek = if info.duration_seconds < 35.0 { "0" } else { "30" }
-    let bytes = command_output(tools.media.ffmpeg, ["-nostdin", "-v", "error", "-ss", seek,
+    let bytes = capture_command(tools.media.ffmpeg, ["-nostdin", "-v", "error", "-ss", seek,
         "-protocol_whitelist", "file,pipe", "-i", "file:$path", "-map", "0:a:0", "-t", "60",
-        "-ac", "1", "-ar", "$rate", "-f", "f32le", "pipe:1"], 30, 60 * rate * 4 + 65536)?
+        "-ac", "1", "-ar", "$rate", "-f", "f32le", "pipe:1"], 30, 60 * rate * 4 + 65536, cancel)?
     if bytes.len() < 16 || bytes.len() % 4 != 0 { fail error("invalid or empty PCM samples") }
     let samples: Vec<f32> = []
     for i in 0u64..(bytes.len() / 4) {
+        if i % FRAME_SIZE == 0 { check_cancel(cancel)? }
         let j = i * 4
         let word = bytes[j].to_u32() | (bytes[j + 1].to_u32() << 8)
             | (bytes[j + 2].to_u32() << 16) | (bytes[j + 3].to_u32() << 24)
@@ -168,15 +171,16 @@ priv fn verify_file(tools: Tools, path: str, minimum: u32) -> (Verification, boo
     let peak = 0.0
     let square = 0.0
     for i in 0u64..dynamics {
+        if i % FRAME_SIZE == 0 { check_cancel(cancel)? }
         let value = samples[i].to_f64()
         peak = std.num.max(peak, std.f64.abs(value))
         square += value * value
     }
-    let bandwidth = cutoff(samples[..], rate)
+    let bandwidth = cutoff(samples[..], rate, cancel)?
     let rms = decibels(std.f64.sqrt(square / dynamics.to_f64()))
-    let bitrate = if info.codec == "opus" { opus_bitrate(tools, path, info.duration_seconds)? } else {
-        let bytes = command_output(tools.media.ffprobe, ["-v", "error", "-protocol_whitelist", "file,pipe",
-            "-select_streams", "a:0", "-show_entries", "stream=bit_rate", "-of", "csv=p=0", "file:$path"], 30, 4096)?
+    let bitrate = if info.codec == "opus" { opus_bitrate(tools, path, info.duration_seconds, cancel)? } else {
+        let bytes = capture_command(tools.media.ffprobe, ["-v", "error", "-protocol_whitelist", "file,pipe",
+            "-select_streams", "a:0", "-show_entries", "stream=bit_rate", "-of", "csv=p=0", "file:$path"], 30, 4096, cancel)?
         let parsed = try { std.num.parse_u64(std.text.from_utf8_lossy(bytes).trim())? } catch {
             std.Malformed {} | std.Overflow {} => 0,
         }
@@ -214,14 +218,14 @@ priv fn verify_file(tools: Tools, path: str, minimum: u32) -> (Verification, boo
     }, radio)
 }
 
-priv fn verify_target(tools: Tools, options: Settings, target: str, mut progress: Progress) -> (Verification, bool)
-    needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
+priv fn verify_target(tools: Tools, options: Settings, target: str, cancel: std.tasks.CancelSource, mut progress: Progress) -> (Verification, bool)
+    needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.tasks.Tasks }
     fails { RunError, std.sys.IoError, audio_metadata.Error, Cancelled } {
     let url = source_url(target)
-    if url.is_empty() { return verify_file(tools, target, options.minimum)? }
+    if url.is_empty() { return verify_file(tools, target, options.minimum, cancel)? }
     let cwd = std.sys.Fs.resolve(".")?
     let stage = std.r#test.TempDir.new_in(cwd, "fetch-track-verify")?
     defer std.r#test.TempDir.close_quiet(move stage)
-    let path = download(tools, options, Candidate { url: move url }, std.sys.Fs.resolve(stage.path())?, mut progress)?
-    verify_file(tools, path, options.minimum)?
+    let path = download(tools, options, Candidate { url: move url }, std.sys.Fs.resolve(stage.path())?, cancel, mut progress)?
+    verify_file(tools, path, options.minimum, cancel)?
 }

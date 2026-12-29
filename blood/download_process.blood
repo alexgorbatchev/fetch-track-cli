@@ -23,7 +23,7 @@ priv fn close_signals(move signals: std.sys.SignalWatcher)
     }
 }
 
-// Let yt-dlp and its children clean up their own temporary files before abort reaps the group.
+// Give the tool and its children time to clean up before abort reaps the group.
 priv fn terminate_child_group(mut child: std.sys.IoChild)
     needs { std.sys.ProcSys, std.sys.Clock } {
     if std.os.target() is .Windows { return }
@@ -86,10 +86,10 @@ priv fn temporary_extractor_error(message: str) -> bool {
     false
 }
 
-priv fn run_download(program: str, move args: Vec<str>, signals: std.sys.SignalWatcher, deadline: u64, mut progress: Progress) -> str
-    needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.sys.Process, std.sys.ProcSys, std.sys.Signals, std.tasks.Tasks }
+priv fn run_download(program: str, move args: Vec<str>, cancel: std.tasks.CancelSource, deadline: u64, mut progress: Progress) -> str
+    needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.sys.Process, std.sys.ProcSys, std.tasks.Tasks }
     fails { RunError, std.sys.IoError, Cancelled, ExtractorExit } {
-    if std.sys.Signals.try_recv(signals)?.is_some() { fail Cancelled {} }
+    check_cancel(cancel)?
     if std.sys.Clock.now() >= deadline { fail error("yt-dlp timed out after $DOWNLOAD_TIMEOUT_SECONDS seconds") }
     let command = std.sys.command(program)
     command.args = move args
@@ -108,7 +108,7 @@ priv fn run_download(program: str, move args: Vec<str>, signals: std.sys.SignalW
     let offset = 0u64
     let path = ""
     loop {
-        if std.sys.Signals.try_recv(signals)?.is_some() { fail Cancelled {} }
+        check_cancel(cancel)?
         let now = std.sys.Clock.now()
         if now >= deadline { fail error("yt-dlp timed out after $DOWNLOAD_TIMEOUT_SECONDS seconds") }
         if !stdout_eof {
@@ -134,7 +134,7 @@ priv fn run_download(program: str, move args: Vec<str>, signals: std.sys.SignalW
         let status = if stdout_eof && stderr_eof { child.wait_within(CHILD_POLL_NS)? } else { child.try_wait()? }
         if status is .Some(exit) {
             if stdout_eof && stderr_eof {
-                if std.sys.Signals.try_recv(signals)?.is_some() { fail Cancelled {} }
+                check_cancel(cancel)?
                 finished = true
                 if !(exit is .Code { code: 0 }) {
                     let message = std.text.from_utf8_lossy(stderr.view_of()).trim().clone()
