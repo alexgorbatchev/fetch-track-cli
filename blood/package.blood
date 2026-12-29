@@ -1,35 +1,34 @@
 Package {
     name: "fetch_track_cli"
     version: "1.13.1"
-    toolchain: "0.0.25"
+    toolchain: "0.0.26"
     entry: "fetch_track_cli.main"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     ffi: Ffi {}
     deps: [
         Dep {
             name: "cli_command_kit"
-            source: .Git { url: "https://github.com/alexgorbatchev/cli-command-kit-blood.git", rev: "e6bd0331f4f0a1c2665e136f235e4d0d9de99da3" }
+            source: .Git { url: "https://github.com/alexgorbatchev/cli-command-kit-blood.git", rev: "a72e5650d0bec42c43b2b09f677a3fad62390b9b" }
             caps: [.Env, .Fs, .Process, .Stdio]
         },
         Dep {
             name: "cli_event_stream"
-            source: .Git { url: "https://github.com/alexgorbatchev/cli-event-stream-blood.git", rev: "d2f9833a48d57000f0dc744f7a89d32babbdb20e" }
+            source: .Git { url: "https://github.com/alexgorbatchev/cli-event-stream-blood.git", rev: "60ffeed6bcd72c19e554a9274de2ae1a358cd73e" }
             caps: [.Env, .Net, .Scheduler, .Stdio]
             allow_ffi: true
         },
         Dep {
             name: "cli_deps"
-            source: .Git { url: "https://github.com/alexgorbatchev/cli-deps-blood.git", rev: "12ff7813cf5601423348c6ca8b8d06130f8cb95b" }
+            source: .Git { url: "https://github.com/alexgorbatchev/cli-deps-blood.git", rev: "6270b8e7bbba5d5b724229c36829f9bff1c90d17" }
             caps: [.Env, .Fs, .Process]
         },
         Dep {
             name: "audio_metadata"
-            source: .Git { url: "https://github.com/alexgorbatchev/audio-metadata-blood.git", rev: "500d000524c56427f81dfcb6fb4780114e4edc26" }
+            source: .Git { url: "https://github.com/alexgorbatchev/audio-metadata-blood.git", rev: "b56a9eb366db1c42fcd331b76f1ec308bf0f142e" }
             caps: [.Clock, .Env, .Fs, .Process, .Random]
         }
     ]
     grants: [
         Grant { via: ["audio_metadata", "shazam"], caps: [.Clock, .Env, .Fs, .Process, .Random] },
-        Grant { via: ["audio_metadata", "chromaprint", "audio"], caps: [.Fs] },
     ]
 }
