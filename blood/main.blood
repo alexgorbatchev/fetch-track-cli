@@ -179,7 +179,7 @@ priv fn domain(matches: cli.Matches, mode: cli_command_kit.Mode) -> u8
         }
         return send_error(mode, machine, query, "target is required")
     }
-    if (!verifying && query.contains("://") && !http_url(query))
+    if (!verifying && ((query.contains("://") && !http_url(query)) || schemeless_source_has_credentials(query)))
         || (!options.candidate_url.is_empty() && !http_url(options.candidate_url)) {
         return usage_error(mode, "expected an HTTP(S) URL without credentials")
     }
@@ -254,15 +254,20 @@ priv fn render(result: ExecutionResult, mode: cli_command_kit.Mode) -> str needs
     move output
 }
 
-priv fn choose(candidates: Vec<Candidate>) -> u64 needs { std.sys.Stdio } fails { RunError, std.sys.IoError } {
+priv fn choose(candidates: Vec<Candidate>, preferred: u64) -> u64
+    needs { std.sys.Stdio } fails { RunError, std.sys.IoError, Cancelled } {
     if !std.sys.Stdio.is_tty(0) { fail error("interactive selection requires a terminal") }
     for i in 0u64..candidates.len() {
-        std.sys.Stdio.eprintln("${i + 1}. ${candidates[i].title} [${candidates[i].source}]")
+        let candidate = candidates[i]
+        let seconds = std.text.fmt_f64_fixed(candidate.duration, 0)
+        std.sys.Stdio.eprintln("${i + 1}. ${candidate.title} [${candidate.source} ${seconds}s] score=${candidate.score}")
     }
-    std.sys.Stdio.eprintln("Select a candidate by number:")
+    std.sys.Stdio.eprintln("Select a candidate by number [${preferred + 1}]:")
     let input = std.bytes.Bytes.new()
-    let _ = std.sys.Stdio.read_in_max(mut input, 128)?
-    let number = try { std.num.parse_u64(std.text.from_utf8_lossy(input.view_of()).trim())? } catch { std.Malformed {} | std.Overflow {} => 0 }
+    if std.sys.Stdio.read_in_max(mut input, 128)? == 0 { fail Cancelled {} }
+    let choice = std.text.from_utf8_lossy(input.view_of()).trim().clone()
+    if choice.is_empty() { return preferred }
+    let number = try { std.num.parse_u64(choice)? } catch { std.Malformed {} | std.Overflow {} => 0 }
     if number == 0 || number > candidates.len() { fail error("invalid candidate selection") }
     number - 1
 }

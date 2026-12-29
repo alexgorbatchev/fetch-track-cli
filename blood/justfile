@@ -18,6 +18,7 @@ lint:
 
 test: build
     bash tests/cli-smoke.sh ./bin/fetch-track
+    python3 tests/search-parity.py ./bin/fetch-track
 
 check: typecheck lint test
 

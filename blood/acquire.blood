@@ -62,7 +62,7 @@ priv fn attempt(tools: Tools, settings: Settings, candidate: Candidate, stage: s
         let match_result = resolver(tools, store).identify(path, audio_metadata.CancellationToken {}, |_| true)?
         if match_result.metadata is .Some(found)
             && (!audio_metadata.artists_related(found.artist, wanted_artist)
-                || (!plausible(wanted_title, found.title) && !plausible(found.title, wanted_title))) {
+                || !titles_related(found.title, wanted_title)) {
             fail error("acoustic fingerprint identified another recording: ${found.artist} - ${found.title}")
         }
     }
@@ -146,29 +146,34 @@ priv fn acquire(tools: Tools, settings: Settings, query: str, mut progress: Prog
     let url = source_url(query)
     let (artist, title) = split_query(query)
     let candidates: Vec<Candidate> = []
+    let search_text = query.clone()
     if !url.is_empty() {
-        let direct = try { direct_candidate(tools, settings, url, store)? } catch {
-            RunError { .. } | std.sys.IoError { .. } => Candidate { url: url.clone(), source: "direct_url", title: query.clone() },
+        artist = ""
+        title = ""
+        let direct = try { Option.Some(direct_candidate(tools, settings, url, store)?) } catch {
+            RunError { .. } | std.sys.IoError { .. } => .None,
         }
-        if direct.id == "direct_url" {
-            let (parsed_artist, parsed_title) = split_query(direct.title)
-            artist = if parsed_artist.is_empty() { audio_metadata.clean_artist(direct.uploader) } else { move parsed_artist }
+        if direct is .Some(probed) {
+            let (parsed_artist, parsed_title) = split_query(probed.title)
+            artist = audio_metadata.clean_artist(if parsed_artist.is_empty() { probed.uploader.clone() } else { move parsed_artist })
             title = move parsed_title
+            search_text = probed.title.clone()
+            let candidate = probed.clone()
+            candidate.uploader = ""
+            candidates.push(move candidate)
         }
-        candidates.push(move direct)
     }
     let choosing = settings.list_candidates || settings.interactive || !settings.candidate_url.is_empty()
-    if url.is_empty() || (choosing && candidates[0].id == "direct_url") {
-        let search_text = if url.is_empty() { query.clone() } else { candidates[0].title.clone() }
+    if url.is_empty() || (choosing && !candidates.is_empty()) {
         let found = try { search(tools, settings, search_text, artist, title, store)? } catch {
             err => { if url.is_empty() { fail err }; [] },
         }
         for item in found { candidates.push(item.clone()) }
     }
     let ranked = rank(candidates, artist, title)
-    if ranked.is_empty() { fail error("no matching candidate found") }
     if settings.list_candidates {
-        return ExecutionResult { target: query.clone(), status: "candidates", candidate_count: .Some(ranked.len()), candidates: move ranked }
+        let count: Option<u64> = if ranked.is_empty() { .None } else { .Some(ranked.len()) }
+        return ExecutionResult { target: query.clone(), status: "candidates", candidate_count: count, candidates: move ranked }
     }
     if !settings.candidate_url.is_empty() {
         let selected: Vec<Candidate> = []
@@ -188,19 +193,24 @@ priv fn acquire(tools: Tools, settings: Settings, query: str, mut progress: Prog
             }
         }
     }
-    let index = if settings.prompt { choose(ranked)? } else { preferred }
+    let index = if settings.prompt && !ranked.is_empty() { choose(ranked, preferred)? } else { preferred }
+    let count: Option<u64> = if ranked.is_empty() { .None } else { .Some(ranked.len()) }
+    if ranked.is_empty() {
+        ranked.push(Candidate { title: title.clone(), url: url.clone() })
+    }
     std.sys.Fs.make_dir_all(settings.out_dir)?
-    let count = ranked.len()
     let fixed = !url.is_empty() || !settings.candidate_url.is_empty() || settings.interactive
     let path = ""
     let failure = "no matching candidate found"
     let selected = ranked[index].clone()
-    for offset in index..(if fixed { index + 1 } else { count }) {
+    for offset in index..(if fixed { index + 1 } else { ranked.len() }) {
         let item = ranked[offset]
         let temp = std.r#test.TempDir.new_in(settings.out_dir, "fetch-track-download")?
         defer std.r#test.TempDir.close_quiet(move temp)
         let stage = std.sys.Fs.resolve(temp.path())?
-        emit(mut progress, Event { kind: "candidate_selected", phase: "search", candidate: .Some(event_candidate(item)) })?
+        if count.is_some() {
+            emit(mut progress, Event { kind: "candidate_selected", phase: "search", candidate: .Some(event_candidate(item)) })?
+        }
         if offset == index { phase(mut progress, "download", 3, "downloading audio stream", settings.verbose)? }
         path = try {
             attempt(tools, settings, item, stage, settings.confirm_fingerprint && url.is_empty(), artist, title, store, mut progress)?
@@ -240,6 +250,7 @@ priv fn acquire(tools: Tools, settings: Settings, query: str, mut progress: Prog
         kind: "complete", phase: "complete", percent: 100.0, step: .Some(5), total_steps: .Some(5),
         message: "track acquisition complete", result: .Some(artifact.clone()),
     })?
-    ExecutionResult { target: query.clone(), candidate_count: .Some(count), selected_candidate: .Some(move selected),
+    ExecutionResult { target: query.clone(), candidate_count: count,
+        selected_candidate: if count.is_some() { .Some(move selected) } else { .None },
         output_file: move artifact.path, verification: move verification, metadata: move metadata }
 }

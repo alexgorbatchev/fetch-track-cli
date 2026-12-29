@@ -1,0 +1,296 @@
+namespace fetch_track_cli
+
+priv fn clean_title(title: str) -> str {
+    std.text.lower(title).replace("(radio edit)", "").replace("(edit)", "")
+        .replace("(short mix)", "").replace("(single version)", "").trim().clone()
+}
+
+priv fn base_title(title: str) -> str {
+    let end = std.num.min((title.find("(") ?? title.len()), (title.find("[") ?? title.len()))
+    if end == 0 { title.clone() } else { title[..end].trim().clone() }
+}
+
+priv fn matching_tokens(wanted: str, text: str) -> i64 {
+    let start = 0u64
+    let at = 0u64
+    let count = 0i64
+    while at < wanted.len() {
+        let char = std.text.decode_char(wanted, at)
+        if !std.text.is_alphanumeric(char.c) {
+            if at - start >= 3 && text.contains(wanted[start..at]) { count += 1 }
+            start = at + char.len
+        }
+        at += char.len
+    }
+    if at - start >= 3 && text.contains(wanted[start..at]) { count += 1 }
+    count
+}
+
+priv fn subsequence(wanted: str, text: str) -> bool {
+    let at = 0u64
+    for c in text.chars() {
+        if at == wanted.len() { return true }
+        let next = std.text.decode_char(wanted, at)
+        if c == next.c { at += next.len }
+    }
+    at == wanted.len()
+}
+
+priv fn plausible(want: str, actual: str) -> bool {
+    let expected = audio_metadata.normalize(want)
+    let found = audio_metadata.normalize(actual)
+    subsequence(expected, found) || matching_tokens(expected, found) > 0
+}
+
+priv fn titles_related(actual: str, expected: str) -> bool {
+    let found = audio_metadata.normalize(actual)
+    let wanted = audio_metadata.normalize(expected)
+    let base = base_title(wanted)
+    found.is_empty() || base.is_empty() || found.contains(base) || base.contains(found)
+        || wanted.contains(found) || subsequence(wanted, found) || matching_tokens(base, found) > 0
+}
+
+priv fn artist_credit(names: str, mut parts: Vec<str>) {
+    let part = names.trim().clone()
+    let part = if part.starts_with("feat.") { part[5..].trim() }
+        else if part.starts_with("ft.") { part[3..].trim() } else { part.trim() }
+    if !part.is_empty() { parts.push(part.clone()) }
+}
+
+priv fn artist_credits(artist: str) -> Vec<str> {
+    let credits: Vec<str> = []
+    let start = 0u64
+    let at = 0u64
+    while at < artist.len() {
+        let char = std.text.decode_char(artist, at)
+        let after = at + char.len
+        let separator = char.c is 38 | 44 | 47 | 43
+        if separator {
+            artist_credit(artist[start..at], mut credits)
+            start = after
+        } else if std.text.is_whitespace(char.c) && artist[after..].starts_with("x") && after + 1 < artist.len() {
+            let space = std.text.decode_char(artist, after + 1)
+            if std.text.is_whitespace(space.c) {
+                artist_credit(artist[start..at], mut credits)
+                start = after + 1 + space.len
+                at = start
+                continue
+            }
+        }
+        at = after
+    }
+    artist_credit(artist[start..], mut credits)
+    move credits
+}
+
+priv fn first_contained(text: str, markers: [str]) -> str {
+    for marker in markers { if text.contains(marker) { return marker.clone() } }
+    ""
+}
+
+priv fn remix_suffix(text: str) -> bool {
+    for word in ["remix", "mix", "edit", "dub", "flip", "vip", "rework", "bootleg"] {
+        if text.starts_with(word) { return true }
+    }
+    false
+}
+
+// Match the first named version introduced by (, [ or -. The name permits
+// ASCII letters, digits and &._-, with Unicode whitespace between words.
+priv fn remixer(lower: str) -> str {
+    let opener: Option<u64> = .None
+    let at = 0u64
+    while at < lower.len() {
+        let char = std.text.decode_char(lower, at)
+        let after = at + char.len
+        if opener is .Some(start) {
+            if std.text.is_whitespace(char.c) {
+                let end = at
+                at = after
+                while at < lower.len() {
+                    let space = std.text.decode_char(lower, at)
+                    if !std.text.is_whitespace(space.c) { break }
+                    at += space.len
+                }
+                if end == start && at == after { continue }
+                if remix_suffix(lower[at..]) {
+                    let name = lower[start..end].trim().clone()
+                    return if name is "" | "original" | "extended" | "club" | "radio" | "short" | "vip" | "dub" | "instrumental" {
+                        ""
+                    } else { move name }
+                }
+                continue
+            }
+            if (char.c >= 97 && char.c <= 122) || (char.c >= 48 && char.c <= 57) || char.c is 38 | 46 | 95 | 45 {
+                at = after
+                continue
+            }
+        }
+        opener = if char.c is 40 | 91 | 45 { .Some(after) } else { .None }
+        at = after
+    }
+    ""
+}
+
+priv struct WantedTrack {
+    artist: str
+    credits: Vec<str>
+    title: str
+    base: str
+    remixer: str
+    extended: bool
+    radio: bool
+}
+
+priv fn wanted_track(artist: str, title: str) -> WantedTrack {
+    let lower = std.text.lower(title)
+    let cleaned = clean_title(title).replace("(original mix)", "").trim().clone()
+    let normalized_artist = audio_metadata.normalize(artist)
+    WantedTrack {
+        credits: artist_credits(normalized_artist),
+        artist: move normalized_artist,
+        base: audio_metadata.normalize(base_title(cleaned)),
+        title: audio_metadata.normalize(cleaned),
+        remixer: remixer(lower),
+        extended: lower.contains("extended"),
+        radio: lower.contains("radio"),
+    }
+}
+
+priv struct Score {
+    points: i64 = 0
+    reasons: Vec<str> = []
+}
+
+priv fn add_score(mut score: Score, points: i64, reason: str) {
+    score.points += points
+    score.reasons.push(reason.clone())
+}
+
+priv fn score_identity(mut score: Score, wanted: WantedTrack, text: str, publisher: str) {
+    if !wanted.base.is_empty() && text.contains(wanted.base) {
+        add_score(mut score, 100, "base_title_match")
+    } else if !wanted.title.is_empty() && subsequence(wanted.title, text) {
+        add_score(mut score, 60, "title_fuzzy_match")
+    } else {
+        let count = matching_tokens(wanted.base, text)
+        if count > 0 { add_score(mut score, 50 * count, "partial_title_tokens($count)") }
+        else { add_score(mut score, -300, "title_mismatch") }
+    }
+
+    let matched = 0u64
+    for name in wanted.credits {
+        if text.contains(name) || publisher.contains(name) { matched += 1 }
+    }
+    if matched > 0 {
+        let count = wanted.credits.len()
+        if matched == count { add_score(mut score, 100, "all_artists_match") }
+        else { add_score(mut score, 50 * matched.to_i64(), "partial_artist_match($matched/$count)") }
+    }
+    if !wanted.artist.is_empty() && !wanted.title.is_empty()
+        && (text == "${wanted.artist} - ${wanted.title}" || text == wanted.title) {
+        add_score(mut score, 60, "exact_full_match")
+    }
+}
+
+priv fn score_version(mut score: Score, wanted: WantedTrack, text: str, lower: str) {
+    let other = remixer(lower)
+    if !wanted.remixer.is_empty() {
+        if text.contains(wanted.remixer) { add_score(mut score, 150, "target_remix_match(${wanted.remixer})") }
+        else if !other.is_empty() { add_score(mut score, -250, "different_remix_penalty($other)") }
+        else { add_score(mut score, -100, "missing_target_remix") }
+    } else if !other.is_empty() && !wanted.artist.contains(other) {
+        add_score(mut score, -100, "unrequested_remix($other)")
+    }
+
+    if wanted.extended {
+        if lower.contains("extended") || lower.contains("club mix") {
+            add_score(mut score, 80, "extended_intent_match")
+        }
+        if lower.contains("radio") || lower.contains("short edit") {
+            add_score(mut score, -150, "radio_penalty_on_extended_intent")
+        }
+    } else if wanted.radio {
+        if lower.contains("radio") || lower.contains("edit") { add_score(mut score, 80, "radio_intent_match") }
+    } else {
+        let version = first_contained(lower, ["extended", "original mix", "club mix", "dub mix", "12 inch", "12\"", "full version"])
+        if !version.is_empty() { add_score(mut score, 50, "dj_version_bonus($version)") }
+        if !first_contained(lower, ["radio edit", "short edit", "single edit"]).is_empty() {
+            add_score(mut score, -30, "radio_penalty")
+        }
+    }
+}
+
+priv fn score_duration(mut score: Score, seconds: f64, radio: bool) {
+    if seconds < 90.0 { add_score(mut score, -400, "duration_teaser_disqualify(-400)") }
+    else if seconds < 180.0 && radio { add_score(mut score, 30, "duration_short_radio(+30)") }
+    else if seconds < 180.0 { add_score(mut score, -50, "duration_short_penalty(-50)") }
+    else if seconds < 270.0 { add_score(mut score, 40, "duration_standard_single(+40)") }
+    else if seconds <= 540.0 {
+        let bonus = 120 + (seconds / 10.0).to_i64()
+        add_score(mut score, bonus, "duration_extended_sweetspot(+$bonus)")
+    } else if seconds <= 900.0 {
+        let bonus = 60 + (seconds / 15.0).to_i64()
+        add_score(mut score, bonus, "duration_long_club(+$bonus)")
+    } else { add_score(mut score, -400, "duration_full_set_disqualify(-400)") }
+}
+
+priv fn score_candidate(mut item: Candidate, wanted: WantedTrack) {
+    let lower = std.text.lower(item.title)
+    let text = audio_metadata.normalize(item.title)
+    let publisher = audio_metadata.normalize("${item.uploader} ${item.channel}")
+    let score = Score {}
+    let negative = first_contained(lower, [
+        "cover", "tutorial", "how to play", "reaction", "reacting to", "lesson",
+        "slowed + reverb", "slowed and reverb", "slowed & reverb", "nightcore", "8d audio",
+        "1 hour loop", "10 hours", "bass boosted", "clean version", "censored", "karaoke",
+        "instrumental remake", "acapella cover", "live at", "live from", "concert", "drum cover",
+        "guitar cover", "piano cover", "synthesia", "review",
+    ])
+    if !negative.is_empty() { add_score(mut score, -300, "penalty_negative_kw($negative)") }
+    score_identity(mut score, wanted, text, publisher)
+    score_version(mut score, wanted, text, lower)
+    if item.uploader.ends_with("- Topic") || item.channel.ends_with("- Topic") {
+        add_score(mut score, 50, "official_topic_channel")
+    } else {
+        let label = first_contained(publisher, [
+            "defected", "armada", "spinnin", "anjunabeats", "anjunadeep", "drumcode", "afterlife",
+            "ministry of sound", "ultra records", "ultra music", "take notes", "nu moda", "spin twist",
+            "blue tunes", "affairs", "warner", "sony music", "universal music", "mau5trap",
+            "crosstown rebels", "diynamic", "toolroom", "cr2 records", "kontor", "black hole recordings",
+        ])
+        if !label.is_empty() { add_score(mut score, 40, "known_label($label)") }
+    }
+    if !first_contained(lower, ["[official audio]", "(official audio)", "[official video]", "(official video)"]).is_empty() {
+        add_score(mut score, 30, "official_badge")
+    }
+    score_duration(mut score, item.duration, wanted.radio)
+    item.score = score.points
+    item.score_reason = std.text.join(score.reasons, ", ")
+}
+
+priv fn rank(items: Vec<Candidate>, artist: str, title: str) -> Vec<Candidate> {
+    let wanted = wanted_track(artist, title)
+    let urls: Set<str> = Set.new()
+    let ids: Set<str> = Set.new()
+    let names: Set<str> = Set.new()
+    let ranked: Vec<Candidate> = []
+    for raw in items {
+        let url = raw.url.trim().clone()
+        let source = std.text.lower(raw.source)
+        let id = "$source:${raw.id}"
+        let name = std.json.encode([source, audio_metadata.normalize(raw.uploader),
+            audio_metadata.normalize(raw.title), "${raw.duration.to_i64()}"].to_vec())
+        if (!url.is_empty() && urls.contains(url)) || (!raw.id.is_empty() && ids.contains(id)) || names.contains(name) { continue }
+        if !url.is_empty() { let _ = urls.insert(move url) }
+        if !raw.id.is_empty() { let _ = ids.insert(move id) }
+        let _ = names.insert(move name)
+        let item = raw.clone()
+        score_candidate(mut item, wanted)
+        ranked.push(move item)
+    }
+    ranked.sort_by(|a, b| if a.score > b.score { .Less } else if a.score < b.score { .Greater }
+        else if a.source < b.source { .Less } else if a.source > b.source { .Greater }
+        else if a.url < b.url { .Less } else if a.url > b.url { .Greater } else { .Equal })
+    move ranked
+}
