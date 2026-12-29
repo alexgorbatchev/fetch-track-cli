@@ -121,7 +121,14 @@ YT
 chmod +x "$tmp/bin/curl" "$tmp/bin/yt-dlp"
 
 "$cli" --version | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'
-"$cli" --help | grep -q -- '--progress-target'
+COLUMNS=96 "$cli" --help >"$tmp/root-help"
+grep -q -- '--progress-target' "$tmp/root-help"
+grep -Fq 'verify [OPTIONS] [TARGET]...' "$tmp/root-help"
+grep -Fq 'completion <SHELL>' "$tmp/root-help"
+grep -Fxq 'Use "fetch-track [command] --help" for more information about a command.' "$tmp/root-help"
+COLUMNS=96 "$cli" track --help >"$tmp/track-help"
+grep -Fq 'verify [OPTIONS] [TARGET]...' "$tmp/track-help"
+grep -Fxq 'Use "fetch-track track [command] --help" for more information about a command.' "$tmp/track-help"
 "$cli" --json dependencies check | jq -e '.status == "ok" and [.dependencies[].name] == ["yt-dlp","ffmpeg","ffprobe"]' >/dev/null
 status=0
 "$cli" --json --sources bogus -- 'Ada - First' >"$tmp/invalid.json" 2>"$tmp/invalid" || status=$?
