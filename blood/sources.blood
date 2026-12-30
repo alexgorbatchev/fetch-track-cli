@@ -186,10 +186,10 @@ priv fn result_duration(item: std.json.DocNode) -> f64 {
 
 priv fn add_phrase(mut phrases: Vec<str>, raw: str) {
     let phrase = raw.trim().clone()
-    let lower = std.text.lower(phrase)
+    let lower = audio_metadata.lowercase(phrase)
     if phrase.is_empty() { return }
     for previous in phrases {
-        if std.text.lower(previous) == lower { return }
+        if audio_metadata.lowercase(previous) == lower { return }
     }
     phrases.push(move phrase)
 }
@@ -248,7 +248,7 @@ priv struct CachedSearch {
     candidates: Vec<Candidate>
 }
 
-priv const SEARCH_CACHE_NAMESPACE: str = "ranked_search_inputs_v2"
+priv const SEARCH_CACHE_NAMESPACE: str = "ranked_search_inputs_v3"
 priv const SEARCH_CACHE_TTL_SECONDS: i64 = 43_200
 
 priv fn search_source(program: str, args: Vec<str>, source: str, queries: Vec<str>, title: str,

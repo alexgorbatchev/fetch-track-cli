@@ -81,6 +81,8 @@ def search_fixture(root, case, target):
         ]
     if case == "unicode":
         return [record("composed", "Ada - Café", 420), record("decomposed", "Ada - Cafe\u0301", 420)]
+    if case == "sigma":
+        return [record("medial", "Ada - Φωσ", 420), record("final", "Ada - φως", 420)]
     if case == "duplicate":
         base = record("first", "Ada - Signal", 300.01, uploader="Ada")
         return [
@@ -434,15 +436,66 @@ def check_unicode_cache(fixture, blood, rust, baseline):
             assert len(candidates(rust, "unicode", search, "composed")) == 4
 
 
+def check_sigma_cache(fixture, blood, rust, baseline):
+    flags = ["--list-candidates", "--sources", "youtube"]
+    query = "ΦΩΣ"
+    slot = "sigma"
+    home = fixture.root / f"cache-{slot}"
+
+    def candidates(binary, case, expected, cache=None):
+        status, out, err, calls = fixture.run(binary, case, flags, query, cache=cache)
+        assert status == 0, (status, out, err, calls)
+        rows = json.loads(out)["candidates"]
+        assert [row["id"] for row in rows] == [expected], rows
+        return rows, calls
+
+    previous = {}
+    if baseline:
+        _, calls = candidates(baseline, "sigma", "medial", cache=slot)
+        assert calls == ["search ytsearch8:ΦΩΣ"], calls
+        previous = {path: path.read_bytes() for path in home.rglob("consumer-json-*")}
+        assert len(previous) == 1, previous
+
+    rows, calls = candidates(blood, "sigma", "final", cache=slot)
+    assert calls == ["search ytsearch8:ΦΩΣ"], calls
+    current = {path: path.read_bytes() for path in home.rglob("consumer-json-*")}
+    assert len(current) == len(previous) + 1, current.keys()
+    assert all(current[path] == contents for path, contents in previous.items()), current.keys()
+    assert candidates(blood, "failed", "final", cache=slot) == (rows, [])
+    if rust:
+        assert candidates(rust, "sigma", "final") == (rows, calls)
+
+    # The artist/title query exercises Unicode lowercase in search expansion.
+    with_artist = "Ada - ΦΩΣ"
+    expected_calls = [
+        "search ytsearch8:Ada φως",
+        "search ytsearch8:Ada φως extended",
+        "search ytsearch8:Ada φως official audio",
+        "search ytsearch8:Ada - ΦΩΣ",
+    ]
+    expanded = []
+    for binary in filter(None, (blood, rust)):
+        status, out, err, calls = fixture.run(binary, "sigma", flags, with_artist)
+        assert status == 0, (status, out, err, calls)
+        candidates_with_artist = json.loads(out)["candidates"]
+        assert [row["id"] for row in candidates_with_artist] == ["final"], out
+        assert calls == expected_calls, calls
+        expanded.append(candidates_with_artist)
+    assert expanded[0] == expanded[-1], expanded
+
+
 def main():
     blood = str(Path(sys.argv[1]).resolve())
     reference = sys.argv[2] if len(sys.argv) > 2 else os.environ.get("FETCH_TRACK_RUST_CLI")
     rust = str(Path(reference).resolve()) if reference else None
     baseline = os.environ.get("FETCH_TRACK_LEGACY_BLOOD_CLI")
     baseline = str(Path(baseline).resolve()) if baseline else None
+    sigma_baseline = os.environ.get("FETCH_TRACK_PRE_SIGMA_BLOOD_CLI")
+    sigma_baseline = str(Path(sigma_baseline).resolve()) if sigma_baseline else None
     with tempfile.TemporaryDirectory(prefix="fetch-track-ranking-") as directory:
         fixture = Fixture(Path(directory))
         check_unicode_cache(fixture, blood, rust, baseline)
+        check_sigma_cache(fixture, blood, rust, sigma_baseline)
         check_catalog(fixture, blood, rust)
         for binary in filter(None, (blood, rust)):
             check_selection(fixture, binary)

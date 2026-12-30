@@ -13,8 +13,8 @@ Lock {
       name: "audio_metadata"
       url: "https://github.com/alexgorbatchev/audio-metadata-blood.git"
       version: "0.1.0"
-      commit: "b56a9eb366db1c42fcd331b76f1ec308bf0f142e"
-      hash: "blake3:fb8caa02b84bd0fc5dc12bcbe565165f1cc891da464807e97f7a85f095224f28"
+      commit: "b27c99408bcd6bbe2e5dff81fba7921c9ba616c2"
+      hash: "blake3:efcc2501e090635710d43b683521e61a2272834093d01d1a73816ce668408734"
       deps: ["chromaprint", "cli_deps", "shazam"]
       caps: [.Clock, .Env, .Fs, .Process, .Random]
     }

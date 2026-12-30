@@ -1,7 +1,7 @@
 namespace fetch_track_cli
 
 priv fn clean_title(title: str) -> str {
-    std.text.lower(title).replace("(radio edit)", "").replace("(edit)", "")
+    audio_metadata.lowercase(title).replace("(radio edit)", "").replace("(edit)", "")
         .replace("(short mix)", "").replace("(single version)", "").trim().clone()
 }
 

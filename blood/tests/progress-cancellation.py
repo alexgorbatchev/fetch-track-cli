@@ -52,7 +52,7 @@ def opening(cli, signum):
             client.settimeout(0.15)
             try:
                 client.connect(listener.getsockname())
-            except TimeoutError:
+            except socket.timeout:
                 break
         else:
             raise AssertionError("could not fill the loopback listener backlog")
