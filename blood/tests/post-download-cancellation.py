@@ -109,7 +109,8 @@ def stub(name, args):
             action = "remux"
         elif "pipe:1" in args and "f32le" in args:
             action = "decode" if case not in ("local-decode", "url-decode") else case
-        elif "-metadata" in args:
+        elif "image2pipe" in args:
+            # Tags are written natively; the last child of tagging squares the artwork.
             action = "tag"
         else:
             action = "ffmpeg"
@@ -133,7 +134,7 @@ def stub(name, args):
         (root / "pending").rename(root / "started")
         return
     if action == case:
-        if action in ("remux", "tag"):
+        if action == "remux":
             assert args[-1].startswith("file:")
             Path(args[-1][5:]).write_bytes(b"unfinished audio")
         block(root)

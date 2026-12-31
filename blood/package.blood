@@ -19,13 +19,13 @@ Package {
         },
         Dep {
             name: "cli_deps"
-            source: .Git { url: "https://github.com/alexgorbatchev/cli-deps-blood.git", rev: "e70ff05ccf31c7764e9010202f965f18d025cbed" }
+            source: .Git { url: "https://github.com/alexgorbatchev/cli-deps-blood.git", rev: "bc7df5977654bb3ec6dd626240238d46892386ad" }
             caps: [.Env, .Fs, .Process]
             allow_ffi: true
         },
         Dep {
             name: "audio_metadata"
-            source: .Git { url: "https://github.com/alexgorbatchev/audio-metadata-blood.git", rev: "8632b6445835b2a0e8d63a6dc750f69971548887" }
+            source: .Git { url: "https://github.com/alexgorbatchev/audio-metadata-blood.git", rev: "ddd77497437b959d116330015ddb2a837cf31e6b" }
             caps: [.Clock, .Env, .Fs, .Process, .Random]
         }
     ]

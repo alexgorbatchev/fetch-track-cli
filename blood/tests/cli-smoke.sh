@@ -191,7 +191,7 @@ jq -se '
 ' "$tmp/tagged.jsonl" >/dev/null || { cat "$tmp/tagged.jsonl" >&2; exit 1; }
 tagged=$(jq -ser '.[-1].output_file' "$tmp/tagged.jsonl")
 ffprobe -v error -show_streams -show_format -of json "$tagged" | jq -e '
-    .format.tags.album == "Generated Set" and
+    (.format.tags | with_entries(.key |= ascii_downcase)).album == "Generated Set" and
     any(.streams[]; .codec_type == "video" and .disposition.attached_pic == 1)
 ' >/dev/null
 
