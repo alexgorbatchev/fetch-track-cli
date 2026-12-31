@@ -1,0 +1,87 @@
+namespace fetch_track_cli
+
+// The released tool's cache records: `<root>/<namespace>/<sha256 of key>.json`.
+
+@derive(std.Json)
+priv struct Probe {
+    title: str = ""
+    artist: str = ""
+    duration: f64 = 0.0
+    format: str = ""
+    date: str = ""
+    comment: str = ""
+    codec: str = ""
+}
+
+@derive(std.Json)
+priv struct ProbeRecord {
+    expires: u64
+    data: Probe
+}
+
+@derive(std.Json)
+priv struct SearchRecord {
+    expires: u64
+    data: Vec<Candidate>
+}
+
+priv const CACHE_LIMIT: u64 = 8 * 1024 * 1024
+priv const PROBE_TTL_SECONDS: u64 = 86_400
+priv const SEARCH_TTL_SECONDS: u64 = 43_200
+
+priv fn record_path(store: audio_metadata.Cache, space: str, key: str) -> str {
+    let digest = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(key).view_of()))
+    std.path.join(std.path.join(store.root, space), "$digest.json")
+}
+
+priv fn now_seconds() -> u64 needs { std.sys.Clock } {
+    (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
+}
+
+/// An unreadable or damaged record is a miss, so acquisition can go on.
+priv fn read_record(store: audio_metadata.Cache, space: str, key: str) -> str needs { std.sys.Fs } {
+    if store.root.is_empty() { return "" }
+    let data = try { std.sys.Fs.read_regular_bounded(record_path(store, space, key), CACHE_LIMIT)? } catch {
+        std.sys.IoError { .. } => return "",
+    }
+    std.text.from_utf8_lossy(data.view_of())
+}
+
+priv fn write_record(store: audio_metadata.Cache, space: str, key: str, record: str)
+    needs { std.sys.Fs } {
+    if store.root.is_empty() { return }
+    let path = record_path(store, space, key)
+    // A record that cannot be written only costs a repeated lookup.
+    try {
+        std.sys.Fs.make_dir_all(std.path.join(store.root, space))?
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(record).view_of())?
+    } catch { std.sys.IoError { .. } => return }
+}
+
+priv fn cached_probe(store: audio_metadata.Cache, url: str) -> Option<Probe> needs { std.sys.Fs, std.sys.Clock } {
+    let raw = read_record(store, "url_meta", url)
+    if raw.is_empty() { return .None }
+    let record: ProbeRecord = try { std.json.decode(raw)? } catch { std.json.Bad { .. } => return .None }
+    if record.expires <= now_seconds() { return .None }
+    .Some(record.data.clone())
+}
+
+priv fn keep_probe(store: audio_metadata.Cache, url: str, probe: Probe)
+    needs { std.sys.Fs, std.sys.Clock } {
+    let record = ProbeRecord { expires: now_seconds() + PROBE_TTL_SECONDS, data: probe.clone() }
+    write_record(store, "url_meta", url, std.json.encode(record))
+}
+
+priv fn cached_search(store: audio_metadata.Cache, key: str) -> Option<Vec<Candidate>> needs { std.sys.Fs, std.sys.Clock } {
+    let raw = read_record(store, "searches", key)
+    if raw.is_empty() { return .None }
+    let record: SearchRecord = try { std.json.decode(raw)? } catch { std.json.Bad { .. } => return .None }
+    if record.expires <= now_seconds() { return .None }
+    .Some(record.data.clone())
+}
+
+priv fn keep_search(store: audio_metadata.Cache, key: str, candidates: Vec<Candidate>)
+    needs { std.sys.Fs, std.sys.Clock } {
+    let record = SearchRecord { expires: now_seconds() + SEARCH_TTL_SECONDS, data: candidates.clone() }
+    write_record(store, "searches", key, std.json.encode(record))
+}

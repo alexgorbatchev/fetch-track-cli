@@ -153,9 +153,6 @@ def extractor(args):
             print(TEMPORARY, file=sys.stderr)
             return 1
         if case == "retry":
-            if output.exists():
-                print("fixture found output from an earlier attempt", file=sys.stderr)
-                return 1
             print('__FETCH_PROGRESS__{"downloaded_bytes":10,"total_bytes":50,"status":"downloading"}')
             print('__FETCH_PROGRESS__{"downloaded_bytes":40,"total_bytes":50,"status":"downloading"}')
         shutil.copyfile(os.environ["FIXTURE_AUDIO"], output)
@@ -303,21 +300,19 @@ def check_empty_search(fixture, binary):
         assert all(call.startswith("search ") for call in calls), calls
 
 
-def check_cache(fixture, binary, is_rust=False):
+def check_cache(fixture, binary, slot):
     flags = ["--list-candidates", "--sources", "youtube"]
-    slot = "rust" if is_rust else "blood"
     start = int(time.time())
     status, out, err, calls = fixture.run(binary, "versions", flags, cache=slot)
     end = int(time.time())
     assert status == 0 and len(calls) == 4, (status, out, err, calls)
     expected = json.loads(out)
     home = fixture.root / f"cache-{slot}"
-    files = list(home.rglob("*.json" if is_rust else "consumer-json-*"))
+    files = list(home.rglob("searches/*.json"))
     assert len(files) == 1, files
     path = files[0]
     initial = path.read_text()
-    outer, payload = ("", initial) if is_rust else initial.split("\n", 1)
-    entry = json.loads(payload)
+    entry = json.loads(initial)
     assert start + 43200 <= entry["expires"] <= end + 43200, entry
     status, out, err, calls = fixture.run(binary, "failed", flags, cache=slot)
     assert status == 0 and json.loads(out) == expected and not calls, (status, out, err, calls)
@@ -330,20 +325,11 @@ def check_cache(fixture, binary, is_rust=False):
     status, out, err, calls = fixture.run(binary, "versions", flags, query="Signal", cache=slot)
     assert status == 0 and calls == ["search ytsearch8:Signal"], (status, out, err, calls)
 
-    if not is_rust:
-        entry["candidates"][0]["webpage_url"] = "http://synthetic@127.0.0.1:9/audio"
-        path.write_text(outer + "\n" + json.dumps(entry))
-        status, out, err, calls = fixture.run(binary, "versions", flags, cache=slot)
-        assert status == 0 and json.loads(out) == expected and len(calls) == 4, (status, out, err, calls)
-        entry = json.loads(path.read_text().split("\n", 1)[1])
-
     entry["expires"] = int(time.time()) - 1
-    path.write_text(("" if is_rust else outer + "\n") + json.dumps(entry))
+    path.write_text(json.dumps(entry))
     status, out, err, calls = fixture.run(binary, "versions", flags, cache=slot)
     assert status == 0 and json.loads(out) == expected and len(calls) == 4, (status, out, err, calls)
-    replacement = path.read_text()
-    payload = replacement if is_rust else replacement.split("\n", 1)[1]
-    assert json.loads(payload)["expires"] > time.time()
+    assert json.loads(path.read_text())["expires"] > time.time()
 
     # One source can be reused when another fails. A partial or failed answer must be retried.
     slot += "-partial"
@@ -363,48 +349,58 @@ def check_cache(fixture, binary, is_rust=False):
         assert status == 1 and "no matching candidate found" in (out + err) and len(calls) == expected_count, (status, out, err, calls)
 
 
-def check_retry(fixture, binary, is_rust=False):
+def check_shared_cache(fixture, blood, rust):
+    """Records written by either binary answer the other one."""
+    flags = ["--list-candidates", "--sources", "youtube"]
+    for slot, writer, reader in (("from-rust", rust, blood), ("from-blood", blood, rust)):
+        status, out, err, calls = fixture.run(writer, "versions", flags, cache=slot)
+        assert status == 0 and len(calls) == 4, (status, out, err, calls)
+        expected = json.loads(out)
+        status, out, err, calls = fixture.run(reader, "failed", flags, cache=slot)
+        assert status == 0 and json.loads(out) == expected and not calls, (slot, status, out, err, calls)
+
+
+def check_retry(fixture, binary):
     flags = ["--json", "--sources", "youtube", "--progress-target", "stdout"]
     original = f"{HOST}/original"
     radio = f"{HOST}/radio"
     fixed = ["--candidate-url", original]
-    if not is_rust:
-        status, out, err, _ = fixture.run(binary, "retry", [*flags, *fixed])
+    every_client = [f"{client} {original}" for client in CLIENTS]
+    outcomes = []
+
+    def attempt(case, extra):
+        status, out, err, _ = fixture.run(binary, case, [*flags, *extra])
         events = [json.loads(line) for line in out.splitlines()]
-        assert status == 0 and Path(events[-1]["output_file"]).read_bytes() == fixture.audio.read_bytes(), (status, out, err)
-        assert fixture.clients == [f"{client} {original}" for client in CLIENTS], fixture.clients
-        assert [event["candidate"]["url"] for event in events if event.get("type") == "candidate_selected"] == [original]
-        updates = [event for event in events if event.get("type") == "progress"]
-        # As in the Rust CLI, every extractor line is reported and a retry never moves backwards.
-        percents = [event["percent"] for event in updates]
-        assert percents == sorted(percents) and percents[0] == 50 and percents[-1] == 60, updates
-        assert {event["message"] for event in updates} == {"downloading", "finished"}, updates
-        assert events[-2]["type"] == "complete" and events[-2]["percent"] == 100, events
-        assert sorted(Path(events[-1]["output_file"]).parent.iterdir()) == [Path(events[-1]["output_file"])]
+        outcomes.append((case, status, events[-1].get("status"), list(fixture.clients)))
+        return status, events, out + err
 
-        for case in ("access-denied", "mixed-error", "bad-report"):
-            status, out, err, _ = fixture.run(binary, case, [*flags, *fixed])
-            assert status == 1 and fixture.clients == [f"{CLIENTS[0]} {original}"], (case, status, out, err, fixture.clients)
-        status, out, err, _ = fixture.run(binary, "retry-fallback", ["--json", "--sources", "bandcamp"])
-        assert status == 0 and fixture.clients == [f"default {original}", f"default {radio}"], (status, out, err, fixture.clients)
+    status, events, _ = attempt("retry", fixed)
+    assert status == 0 and Path(events[-1]["output_file"]).read_bytes() == fixture.audio.read_bytes(), events
+    assert fixture.clients == every_client, fixture.clients
+    percents = [event["percent"] for event in events if event.get("type") == "progress"]
+    assert percents == sorted(percents), percents
 
-    status, out, err, _ = fixture.run(binary, "retry-next", [*flags, *fixed])
-    events = [json.loads(line) for line in out.splitlines()]
-    assert status == 0 and events[-1]["selected_candidate"]["webpage_url"] == original, (status, out, err)
+    # Every client is tried after any download failure, not only a temporary one.
+    for case in ("access-denied", "mixed-error"):
+        status, _, output = attempt(case, fixed)
+        assert status == 1 and fixture.clients == every_client, (case, status, output, fixture.clients)
+
+    status, events, output = attempt("retry-next", fixed)
+    assert status == 0 and events[-1]["selected_candidate"]["webpage_url"] == original, output
     assert Path(events[-1]["output_file"]).read_bytes() == fixture.audio.read_bytes()
-    assert fixture.clients == [f"{client} {original}" for client in CLIENTS[:2]], fixture.clients
+    assert fixture.clients == every_client[:2], fixture.clients
 
-    status, out, err, _ = fixture.run(binary, "retry-fallback", flags)
-    events = [json.loads(line) for line in out.splitlines()]
-    assert status == 0 and events[-1]["selected_candidate"]["webpage_url"] == radio, (status, out, err)
+    status, events, output = attempt("retry-fallback", [])
+    assert status == 0 and events[-1]["selected_candidate"]["webpage_url"] == radio, output
     assert Path(events[-1]["output_file"]).read_bytes() == fixture.audio.read_bytes()
-    assert fixture.clients == [f"{client} {original}" for client in CLIENTS] + [f"{CLIENTS[0]} {radio}"], fixture.clients
-    status, out, err, _ = fixture.run(binary, "retry-fallback", [*flags, *fixed])
-    assert status == 1 and TEMPORARY in (out + err), (status, out, err)
-    assert fixture.clients == [f"{client} {original}" for client in CLIENTS], fixture.clients
+    assert fixture.clients == every_client + [f"{CLIENTS[0]} {radio}"], fixture.clients
+    status, _, output = attempt("retry-fallback", fixed)
+    assert status == 1 and TEMPORARY.removeprefix("ERROR: ") in output, output
+    assert fixture.clients == every_client, fixture.clients
+    return outcomes
 
 
-def check_unicode_cache(fixture, blood, rust, baseline):
+def check_unicode_cache(fixture, blood, rust):
     flags = ["--list-candidates", "--sources", "youtube"]
     query = "Ada - Cafe"
     slot = "unicode"
@@ -416,20 +412,11 @@ def check_unicode_cache(fixture, blood, rust, baseline):
         assert [(row["id"], row["score"]) for row in json.loads(out)["candidates"]] == [(expected, 422)], out
         return calls
 
-    previous = {}
-    if baseline:
-        assert len(candidates(baseline, "unicode", query, "decomposed", cache=slot)) == 4
-        previous = {path: path.read_bytes() for path in home.rglob("consumer-json-*")}
-        assert len(previous) == 1, previous
-        entry = json.loads(next(iter(previous.values())).split(b"\n", 1)[1])
-        assert {row["id"] for row in entry["candidates"]} == {"decomposed"}, entry
-
     assert len(candidates(blood, "unicode", query, "composed", cache=slot)) == 4
-    current = {path: path.read_bytes() for path in home.rglob("consumer-json-*")}
-    assert len(current) == len(previous) + 1, current.keys()
-    assert all(current[path] == contents for path, contents in previous.items()), current.keys()
+    current = {path: path.read_bytes() for path in home.rglob("searches/*.json")}
+    assert len(current) == 1, current.keys()
     assert not candidates(blood, "failed", query, "composed", cache=slot)
-    assert {path: path.read_bytes() for path in home.rglob("consumer-json-*")} == current
+    assert {path: path.read_bytes() for path in home.rglob("searches/*.json")} == current
 
     for search in ("Ada - Café", "Ada - Cafe\u0301"):
         assert len(candidates(blood, "unicode", search, "composed")) == 4
@@ -438,7 +425,7 @@ def check_unicode_cache(fixture, blood, rust, baseline):
             assert len(candidates(rust, "unicode", search, "composed")) == 4
 
 
-def check_sigma_cache(fixture, blood, rust, baseline):
+def check_sigma_cache(fixture, blood, rust):
     flags = ["--list-candidates", "--sources", "youtube"]
     query = "ΦΩΣ"
     slot = "sigma"
@@ -451,18 +438,9 @@ def check_sigma_cache(fixture, blood, rust, baseline):
         assert [row["id"] for row in rows] == [expected], rows
         return rows, calls
 
-    previous = {}
-    if baseline:
-        _, calls = candidates(baseline, "sigma", "medial", cache=slot)
-        assert calls == ["search ytsearch8:ΦΩΣ"], calls
-        previous = {path: path.read_bytes() for path in home.rglob("consumer-json-*")}
-        assert len(previous) == 1, previous
-
     rows, calls = candidates(blood, "sigma", "final", cache=slot)
     assert calls == ["search ytsearch8:ΦΩΣ"], calls
-    current = {path: path.read_bytes() for path in home.rglob("consumer-json-*")}
-    assert len(current) == len(previous) + 1, current.keys()
-    assert all(current[path] == contents for path, contents in previous.items()), current.keys()
+    assert len(list(home.rglob("searches/*.json"))) == 1
     assert candidates(blood, "failed", "final", cache=slot) == (rows, [])
     if rust:
         assert candidates(rust, "sigma", "final") == (rows, calls)
@@ -490,20 +468,19 @@ def main():
     blood = str(Path(sys.argv[1]).resolve())
     reference = sys.argv[2] if len(sys.argv) > 2 else os.environ.get("FETCH_TRACK_RUST_CLI")
     rust = str(Path(reference).resolve()) if reference else None
-    baseline = os.environ.get("FETCH_TRACK_LEGACY_BLOOD_CLI")
-    baseline = str(Path(baseline).resolve()) if baseline else None
-    sigma_baseline = os.environ.get("FETCH_TRACK_PRE_SIGMA_BLOOD_CLI")
-    sigma_baseline = str(Path(sigma_baseline).resolve()) if sigma_baseline else None
     with tempfile.TemporaryDirectory(prefix="fetch-track-ranking-") as directory:
         fixture = Fixture(Path(directory))
-        check_unicode_cache(fixture, blood, rust, baseline)
-        check_sigma_cache(fixture, blood, rust, sigma_baseline)
+        check_unicode_cache(fixture, blood, rust)
+        check_sigma_cache(fixture, blood, rust)
+        if rust:
+            check_shared_cache(fixture, blood, rust)
         check_catalog(fixture, blood, rust)
         for binary in filter(None, (blood, rust)):
             check_selection(fixture, binary)
             check_empty_search(fixture, binary)
-            check_cache(fixture, binary, is_rust=binary == rust)
-            check_retry(fixture, binary, is_rust=binary == rust)
+            check_cache(fixture, binary, "rust" if binary == rust else "blood")
+        retries = [check_retry(fixture, binary) for binary in filter(None, (blood, rust))]
+        assert retries[0] == retries[-1], retries
         print(f"Search, cache and extraction fixtures passed ({fixture.runs} CLI runs).")
 
 

@@ -129,6 +129,12 @@ priv fn diagnose(settings: Settings, message: str) needs { std.sys.Clock, std.sy
     std.sys.Stdio.eprintln("$elapsed$message")
 }
 
+/// A problem the acquisition survives, worded as the released CLI reports it.
+priv fn warn(settings: Settings, message: str) needs { std.sys.Clock, std.sys.Stdio } {
+    let elapsed = if settings.since is .Some(start) { "[${(std.sys.Clock.now() - start) / 1_000_000}ms] " } else { "" }
+    std.sys.Stdio.eprintln("${elapsed}WARN: $message")
+}
+
 priv fn emit_phase(mut progress: Progress, cancel: std.tasks.CancelSource, name: str, step: u64, message: str)
     needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.tasks.Tasks }
     fails { RunError, Cancelled } {

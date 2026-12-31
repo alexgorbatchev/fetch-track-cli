@@ -142,7 +142,7 @@ def stub(name, args):
             print('{"matches":[]}200', end="")
         elif action == "provider":
             print(json.dumps({"results": [{
-                "trackName": "Tone", "artistName": "Fixture",
+                "trackName": "Download", "artistName": "Fixture",
                 "collectionName": "Generated Set",
                 "artworkUrl100": "https://example.invalid/100x100bb.png",
             }]}))

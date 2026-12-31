@@ -115,7 +115,7 @@ priv fn source_url(raw: str) -> str {
 
 priv fn yt_base_args(runtime: str, initial: [str]) -> Vec<str>
     needs { std.sys.Env, std.sys.Fs } {
-    let args: Vec<str> = ["--ignore-config", "--no-playlist", "--no-warnings"]
+    let args: Vec<str> = ["--no-playlist", "--no-warnings"]
     for argument in initial { args.push(argument.clone()) }
     if runtime == "none" {
         args.push("--no-js-runtimes")
@@ -141,13 +141,17 @@ priv fn yt_args(runtime: str, initial: [str], target: str) -> Vec<str>
     move args
 }
 
+/// The released tool's cache directory, so both programs reuse the same answers.
 priv fn cache(no_cache: bool) -> audio_metadata.Cache needs { std.sys.Env } {
     if no_cache { return audio_metadata.Cache {} }
-    let root = std.sys.Env.var("XDG_CACHE_HOME") ?? ""
     let home = std.sys.Env.var("HOME") ?? ""
-    if std.path.OsPath.from_str(root).is_absolute() { return audio_metadata.Cache { root: std.path.join(root, "fetch-track/blood") } }
-    if std.path.OsPath.from_str(home).is_absolute() { return audio_metadata.Cache { root: std.path.join(home, ".cache/fetch-track/blood") } }
-    audio_metadata.Cache {}
+    let root = if std.os.macos() { if home.is_empty() { "" } else { std.path.join(home, "Library/Caches") } }
+        else {
+            let xdg = std.sys.Env.var("XDG_CACHE_HOME") ?? ""
+            if std.path.OsPath.from_str(xdg).is_absolute() { move xdg } else if home.is_empty() { "" } else { std.path.join(home, ".cache") }
+        }
+    if !std.path.OsPath.from_str(root).is_absolute() { return audio_metadata.Cache {} }
+    audio_metadata.Cache { root: std.path.join(root, "fetch-track") }
 }
 
 priv fn direct_candidate(tools: Tools, settings: Settings, url: str, store: audio_metadata.Cache,
@@ -155,10 +159,7 @@ priv fn direct_candidate(tools: Tools, settings: Settings, url: str, store: audi
     needs { std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Env, std.sys.Clock }
     fails { RunError, std.sys.IoError, Cancelled } {
     check_cancel(cancel)?
-    if store.get_json("url_meta", url) is .Some(cached) {
-        let decoded: Option<Candidate> = try { .Some(std.json.decode(cached)?) } catch { std.json.Bad { .. } => .None }
-        if decoded is .Some(candidate) { return candidate.clone() }
-    }
+    if cached_probe(store, url) is .Some(probe) { return direct(probe, url) }
     let args = yt_args(settings.runtime, ["--quiet", "--dump-single-json"], url)
     let bytes = capture_command(tools.yt, args[..], 30, 4 * 1024 * 1024, cancel)?
     let document = try { std.json.Doc.parse_bytes(bytes[..])? } catch {
@@ -166,14 +167,21 @@ priv fn direct_candidate(tools: Tools, settings: Settings, url: str, store: audi
     }
     let item = document.root()
     let artist = result_text(item, "artist")
-    let candidate = Candidate {
-        id: "direct_url", title: result_text(item, "title"),
-        uploader: if artist.is_empty() { result_text(item, "uploader") } else { move artist },
-        duration: result_duration(item), source: "direct_url", url: url.clone(),
+    let probe = Probe {
+        title: result_text(item, "title"),
+        artist: if artist.is_empty() { result_text(item, "uploader") } else { move artist },
+        duration: result_duration(item), format: result_text(item, "ext"),
     }
     check_cancel(cancel)?
-    let _ = (store.put_json("url_meta", url, std.json.encode(candidate), 1) ?? false)
-    move candidate
+    keep_probe(store, url, probe)
+    direct(probe, url)
+}
+
+priv fn direct(probe: Probe, url: str) -> Candidate {
+    Candidate {
+        id: "direct_url", title: probe.title.clone(), uploader: probe.artist.clone(),
+        duration: probe.duration, source: "direct_url", url: url.clone(),
+    }
 }
 
 priv fn result_text(item: std.json.DocNode, field: str) -> str {
@@ -242,15 +250,6 @@ priv struct SourceSearch {
     failure: str = ""
 }
 
-@derive(std.Json)
-priv struct CachedSearch {
-    expires: i64
-    candidates: Vec<Candidate>
-}
-
-priv const SEARCH_CACHE_NAMESPACE: str = "ranked_search_inputs_v3"
-priv const SEARCH_CACHE_TTL_SECONDS: i64 = 43_200
-
 priv fn search_source(program: str, args: Vec<str>, source: str, queries: Vec<str>, title: str,
     store: audio_metadata.Cache, cancel: std.tasks.CancelSource) -> SourceSearch
     needs { std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock } {
@@ -260,15 +259,12 @@ priv fn search_source(program: str, args: Vec<str>, source: str, queries: Vec<st
         "soundcloud" => "scsearch8",
         _ => "bcsearch8",
     }
-    let key = std.json.encode([source.clone(), std.text.join(queries, "\n")].to_vec())
-    if store.get_json(SEARCH_CACHE_NAMESPACE, key) is .Some(cached) {
-        let decoded: Option<CachedSearch> = try { .Some(std.json.decode(cached)?) } catch { std.json.Bad { .. } => .None }
-        if decoded is .Some(entry) && entry.expires > std.time.wall_ns() / 1_000_000_000 {
-            let safe = for item in entry.candidates {
-                if item.source != source || !http_url(item.url) { break false }
-            } else { true }
-            if safe { return SourceSearch { candidates: entry.candidates.clone() } }
-        }
+    let key = "$source:${std.text.join(queries, "\n")}"
+    if cached_search(store, key) is .Some(entry) {
+        let safe = for item in entry {
+            if item.source != source || !http_url(item.url) { break false }
+        } else { true }
+        if safe { return SourceSearch { candidates: entry.clone() } }
     }
     let candidates: Vec<Candidate> = []
     let answered = false
@@ -287,11 +283,8 @@ priv fn search_source(program: str, args: Vec<str>, source: str, queries: Vec<st
         for item in found { candidates.push(item.clone()) }
     }
     if failure.is_none() {
-        // The shared cache accepts whole days. The search record expires after twelve hours.
-        let entry = CachedSearch { expires: std.time.wall_ns() / 1_000_000_000 + SEARCH_CACHE_TTL_SECONDS,
-            candidates: candidates.clone() }
         if cancel.is_cancelled() { return SourceSearch {} }
-        let _ = (store.put_json(SEARCH_CACHE_NAMESPACE, key, std.json.encode(entry), 1) ?? false)
+        keep_search(store, key, candidates)
     }
     SourceSearch { candidates: move candidates, failure: if answered { "" } else { failure ?? "" } }
 }

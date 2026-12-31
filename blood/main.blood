@@ -100,7 +100,7 @@ priv fn usage_error(mode: cli_command_kit.Mode, message: str) -> u8 needs { std.
 priv fn domain(name: str, verb: str, verifying: bool, values: Map<str, str>, mode: cli_command_kit.Mode) -> u8
     needs {
         std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
-        std.sys.Dns, std.sys.Process, std.sys.Random, std.sys.ProcSys, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks
+        std.sys.Dns, std.sys.Process, std.sys.Random, std.sys.ProcSys, std.sys.Signals, std.sys.Stdio, cli_deps.SelfSys, std.tasks.Tasks
     } {
     let machine = flag(values, "json") || flag(values, "list-candidates")
     let install = flag(values, "auto-install")
@@ -160,7 +160,7 @@ priv fn run_with_progress(query: str, options: Settings, verifying: bool, instal
     let insight: Option<Insight> = .None
     let (result, status) = try {
         if !verifying { diagnose(options, "verifying dependencies...") }
-        let tools = load_tools(install, cancel)?
+        let tools = load_tools(install, mode, cancel)?
         let (result, status, artifact) = if verifying {
             let (report, found) = verify_target(tools, options, query, cancel, mut progress)?
             let status = if found.radio && !machine && mode == .Human { 2u8 } else { 0u8 }
@@ -180,7 +180,9 @@ priv fn run_with_progress(query: str, options: Settings, verifying: bool, instal
         }
         (move result, status)
     } catch {
-        Cancelled {} | cli_deps.Error.Cancelled | audio_metadata.Error.Cancelled => (ExecutionResult { target: query.clone(), status: "error", error: "cancelled" }, 130u8),
+        // As released: dependency work and acquisition word a cancellation differently.
+        cli_deps.Error.Cancelled => (ExecutionResult { target: query.clone(), status: "error", error: "operation cancelled" }, 130u8),
+        Cancelled {} | audio_metadata.Error.Cancelled => (ExecutionResult { target: query.clone(), status: "error", error: "cancelled" }, 130u8),
         RunError { message } => (ExecutionResult { target: query.clone(), status: "error", error: move message }, 1u8),
         std.sys.IoError { kind, path } => (ExecutionResult { target: query.clone(), status: "error", error: "$path: ${kind.message()}" }, 1u8),
         audio_metadata.Error.Invalid { message } | audio_metadata.Error.Tool { message } | audio_metadata.Error.Provider { message } =>
@@ -191,7 +193,7 @@ priv fn run_with_progress(query: str, options: Settings, verifying: bool, instal
     }
     if !result.error.is_empty() {
         if cancel.is_cancelled() {
-            result.error = "cancelled"
+            if result.error != "operation cancelled" { result.error = "cancelled" }
             status = 130
         }
         if !progress.write_failed {
@@ -241,34 +243,25 @@ priv fn run_with_progress(query: str, options: Settings, verifying: bool, instal
 }
 
 priv fn choose(candidates: Vec<Candidate>, preferred: u64, cancel: std.tasks.CancelSource) -> u64
-    needs { std.os.Libc, std.sys.Stdio } fails { RunError, std.sys.IoError, Cancelled } {
+    needs { std.sys.Process, std.sys.Stdio } fails { RunError, std.sys.IoError, Cancelled } {
     check_cancel(cancel)?
     if !std.sys.Stdio.is_tty(0) { fail error("interactive selection requires a terminal") }
-    for i in 0u64..candidates.len() {
-        let candidate = candidates[i]
+    let labels: Vec<str> = []
+    for candidate in candidates {
         let seconds = std.text.fmt_f64_fixed(candidate.duration, 0)
-        std.sys.Stdio.eprintln("${i + 1}. ${candidate.title} [${candidate.source} ${seconds}s] score=${candidate.score}")
+        labels.push("${candidate.title} [${candidate.source} ${seconds}s] score=${candidate.score}")
     }
-    std.sys.Stdio.eprintln("Select a candidate by number [${preferred + 1}]:")
-    if !(std.os.target() is .Windows) {
-        loop {
-            check_cancel(cancel)?
-            if std.os.term_poll(0, std.os.POLLIN, 25) != 0 { break }
-        }
+    let chosen = try { cli_command_kit.select("Select track", labels, preferred) { check_cancel(cancel)? }? } catch {
+        cli_command_kit.PromptError.NotTerminal | cli_command_kit.PromptError.Terminal => fail error("IO error: not a terminal"),
+        _ => ?,
     }
     check_cancel(cancel)?
-    let input = std.bytes.Bytes.new()
-    if std.sys.Stdio.read_in_max(mut input, 128)? == 0 { fail Cancelled {} }
-    check_cancel(cancel)?
-    let choice = std.text.from_utf8_lossy(input.view_of()).trim().clone()
-    if choice.is_empty() { return preferred }
-    let number = try { std.num.parse_u64(choice)? } catch { std.Malformed {} | std.Overflow {} => 0 }
-    if number == 0 || number > candidates.len() { fail error("invalid candidate selection") }
-    number - 1
+    let .Some(index) = chosen else { fail Cancelled {} }
+    index
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, std.tasks.PoolTasks, cli_event_stream.DescriptorSys } {
+    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, std.tasks.PoolTasks, cli_event_stream.DescriptorSys, cli_deps.SelfSys } {
         entry()
     }
 }
@@ -276,7 +269,7 @@ pub fn main() -> u8 {
 priv fn entry() -> u8
     needs {
         std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
-        std.sys.Dns, std.sys.Process, std.sys.Random, std.sys.ProcSys, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks
+        std.sys.Dns, std.sys.Process, std.sys.Random, std.sys.ProcSys, std.sys.Signals, std.sys.Stdio, cli_deps.SelfSys, std.tasks.Tasks
     } {
     let mode = cli_command_kit.mode_from_env()
     let tree = interface()

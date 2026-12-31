@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tty
 
 
 URL = "http://127.0.0.1:9/signal"
@@ -97,6 +98,7 @@ def run_case(binary, case, signum, visual=False, choose_default=False):
             master, stdin = pty.openpty()
             stack.callback(os.close, master)
             stack.callback(os.close, stdin)
+            tty.setraw(stdin)  # keep what the menu draws byte-for-byte
         else:
             stdin = subprocess.DEVNULL
             flags += ["--sources", "youtube,soundcloud,bandcamp"]
@@ -108,10 +110,11 @@ def run_case(binary, case, signum, visual=False, choose_default=False):
             print(f"$ fetch-track {interactive}-- '{target}'", flush=True)
         cli = stack.enter_context(subprocess.Popen(
             [binary, *flags, "--", target], cwd=root, env=env, start_new_session=True,
-            stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE))
+            stdin=stdin, stdout=subprocess.PIPE, stderr=stdin if case == "prompt" else subprocess.PIPE))
         blocked = {"probe"} if case == "probe" else {"bcsearch8", "scsearch8"} if case == "search" else set()
         prompt = b""
-        cache = root / "cache"
+        # The released tool's cache location, so both builds share records.
+        cache = (root / "Library" / "Caches" if sys.platform == "darwin" else root / "cache") / "fetch-track"
 
         def cache_files():
             return {path.relative_to(cache): path.read_bytes() for path in cache.rglob("*") if path.is_file()}
@@ -124,27 +127,27 @@ def run_case(binary, case, signum, visual=False, choose_default=False):
         try:
             if case == "prompt":
                 sel = stack.enter_context(selectors.DefaultSelector())
-                sel.register(cli.stderr, selectors.EVENT_READ)
+                sel.register(master, selectors.EVENT_READ)
                 deadline = time.monotonic() + 5
-                while b"Select a candidate by number [1]:\n" not in prompt and time.monotonic() < deadline:
+                while b"Select track:" not in prompt and time.monotonic() < deadline:
                     if not sel.select(max(0, deadline - time.monotonic())):
                         break
-                    chunk = os.read(cli.stderr.fileno(), 4096)
-                    if not chunk:
-                        break
-                    prompt += chunk
-                assert b"Select a candidate by number [1]:\n" in prompt, prompt
+                    prompt += os.read(master, 4096)
+                assert b"Select track:" in prompt, prompt
             else:
                 wait_for(ready, cli)
             before = cache_files()
             calls_before = (root / "calls").read_bytes()
             assert len(before) == (0 if case == "probe" else 1), before
             if choose_default:
-                os.write(master, b"\n")
+                os.write(master, b"\r")
             else:
                 cli.send_signal(signum)
             out, err = cli.communicate(timeout=3)
-            err = prompt + err
+            if case == "prompt":
+                while sel.select(0.2):
+                    prompt += os.read(master, 4096)
+                err = prompt
             if visual:
                 print(out.decode(), end="")
                 print(err.decode(), end="")
@@ -152,7 +155,7 @@ def run_case(binary, case, signum, visual=False, choose_default=False):
                 return
             if choose_default:
                 assert cli.returncode == 1 and b"fixture download failed" in err, (out, err)
-                assert (root / "calls").read_bytes() == calls_before + f"{URL}\n".encode()
+                assert (root / "calls").read_bytes() == calls_before + f"{URL}\n".encode() * 4  # one try per client
                 assert not list((root / "out").iterdir())
                 return
             assert cli.returncode == 130, (case, cli.returncode, out, err)

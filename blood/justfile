@@ -23,6 +23,7 @@ test: build
     python3 tests/discovery-cancellation.py ./bin/fetch-track
     python3 tests/post-download-cancellation.py ./bin/fetch-track
     python3 tests/progress-cancellation.py ./bin/fetch-track
+    python3 tests/release-and-prompt-parity.py ./bin/fetch-track ${FETCH_TRACK_RUST_CLI:+"$FETCH_TRACK_RUST_CLI"}
     # Compare both compiled CLIs when the Rust binary is named.
     if [ -n "${FETCH_TRACK_RUST_CLI:-}" ]; then env -u AGENT python3 tests/argv.py "$FETCH_TRACK_RUST_CLI" ./bin/fetch-track tests/argv_spec.py; env -u AGENT python3 tests/pipeline-parity.py "$FETCH_TRACK_RUST_CLI" ./bin/fetch-track; fi
 

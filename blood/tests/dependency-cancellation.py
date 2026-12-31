@@ -40,12 +40,11 @@ def stub(name, args):
             pid_file.write_text(str(os.getpid()))
             pid_file.rename(root / "started")
             if name in ("brew", "apt-get"):
-                for _ in range(500):
-                    if (root / "finish").exists():
-                        (root / "finished").touch()
-                        return
-                    time.sleep(0.02)
-                raise AssertionError("package-manager fixture never received completion marker")
+                def interrupted(signum, frame):
+                    (root / "interrupted").touch()
+                    sys.exit(1)
+
+                signal.signal(signal.SIGTERM, interrupted)
             time.sleep(10)
     elif name in ("yt-dlp", "managed-yt-dlp"):
         assert args == ["--version"], args
@@ -89,12 +88,6 @@ def run_case(cli, case, args, expected, signum, admitted=False, baseline=False, 
                 assert started.exists(), (case, cli_process.poll())
                 fixture_pid = int(started.read_text())
                 cli_process.send_signal(signum)
-                if admitted:
-                    # The manager must hold its transaction until explicitly allowed to finish.
-                    time.sleep(0.15)
-                    assert cli_process.poll() is None
-                    assert not (root / "finished").exists()
-                    (root / "finish").touch()
                 stdout, stderr = cli_process.communicate(timeout=3)
                 if visual:
                     print(stdout, end="")
@@ -104,17 +97,20 @@ def run_case(cli, case, args, expected, signum, admitted=False, baseline=False, 
                     assert cli_process.returncode == -signum, (case, cli_process.returncode, stdout, stderr)
                 else:
                     assert cli_process.returncode == 130, (case, cli_process.returncode, stdout, stderr)
-                    if not visual:
+                    if not visual and args[0] == "dependencies":
+                        # As released: a cancelled command reports no dependency record.
+                        assert (stdout, stderr) == ("", "ERR: operation cancelled\n"), (stdout, stderr)
+                    elif not visual:
                         records = [json.loads(line) for line in stdout.splitlines()]
-                        assert all(record.get("error") == "cancelled" or record.get("type") == "phase_start"
+                        assert all(record.get("error") == "operation cancelled" or record.get("type") == "phase_start"
                                    for record in records), records
-                        assert records[-1]["error"] == "cancelled", records
+                        assert records[-1]["error"] == "operation cancelled", records
                         if "--progress-target" in args:
                             assert [record.get("type") for record in records[:-1]] == ["error"], records
                             assert all(record.get("phase") == "dependencies" for record in records[:-1]), records
                     with (root / "lock").open() as lock:
                         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    assert (root / "finished").exists() == admitted
+                    assert (root / "interrupted").exists() == admitted
                     assert not list((managed / ".yt-dlp-releases").glob("*"))
                 calls = (root / "calls").read_text().splitlines()
                 if admitted:
