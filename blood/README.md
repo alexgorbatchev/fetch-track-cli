@@ -30,7 +30,7 @@ Progress on stdout is NDJSON. With `--json`, the acquisition result is the final
 
 ## Behavior shared with the Rust release
 
-Selection menus, the offer to install missing tools, self-update, the extractor client order and retries, the search and URL-metadata cache, staging layout and dependency messages follow Rust fetch-track 1.13.1. Point `FETCH_TRACK_RUST_CLI` at that build to compare both compiled programs.
+Selection menus, the offer to install missing tools, self-update, the extractor client order and retries, the search, URL-metadata, identification and provider caches, staging layout and dependency messages follow Rust fetch-track 1.13.1. Point `FETCH_TRACK_RUST_CLI` at that build to compare both compiled programs.
 
 `self update` (also `upgrade`) replaces the running executable with a published release. `FETCH_TRACK_RUST_RELEASE_BASE_URL`, `_OWNER` and `_REPO`, set together, name another release source. As in the Rust release, the download has no checksum. This repository publishes Rust releases, so updating a Blood build from the default source installs the Rust program.
 
@@ -38,6 +38,5 @@ Selection menus, the offer to install missing tools, self-update, the extractor 
 
 - Blood accepts only credential-free HTTP(S) candidate URLs, stages only regular files that resolve inside the download directory, and restricts FFmpeg remuxing to the file and pipe protocols.
 - curl is the HTTP transport, including for installing yt-dlp, which the Rust release downloads itself.
-- The identification and provider caches kept by the Blood metadata library have their own record format, so those records are not shared with the Rust release.
 - Blood does not update itself on Windows.
 - Blood 0.0.26 has no measured line coverage for this port. Live search, identification, artwork and release requests are replaced by fixtures. The signal and terminal fixtures run on macOS.
