@@ -161,7 +161,7 @@ def run_case(binary, case, signum, visual=False, choose_default=False):
             else:
                 records = [json.loads(line) for line in out.splitlines()]
                 assert [(record["type"], record["phase"]) for record in records[:-1]] == [
-                    ("phase_start", "dependencies"), ("phase_start", "search"), ("error", "search"),
+                    ("phase_start", "search"), ("error", "search"),
                 ], records
                 assert records[-2]["error"] == records[-1]["error"] == "cancelled", records
             assert (root / "calls").read_bytes() == calls_before, case

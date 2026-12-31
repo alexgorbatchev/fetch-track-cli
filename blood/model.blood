@@ -134,6 +134,8 @@ priv struct Settings {
     minimum: u32
     runtime: str
     verbose: bool
+    /// Set by `--debug`, which prefixes diagnostics with the time elapsed.
+    since: Option<u64> = .None
 }
 
 priv struct Tools {

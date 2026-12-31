@@ -104,7 +104,7 @@ priv fn attempt(tools: Tools, settings: Settings, candidate: Candidate, stage: s
 }
 
 priv fn enrich(tools: Tools, store: audio_metadata.Cache, wanted_artist: str, wanted_title: str,
-    url: str, mut artifact: Artifact, out_dir: str, cancel: std.tasks.CancelSource, mut progress: Progress) -> Option<ResultMetadata>
+    url: str, mut artifact: Artifact, out_dir: str, requested: str, cancel: std.tasks.CancelSource, mut progress: Progress) -> Option<ResultMetadata>
     needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process,
         std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
     fails { RunError, Cancelled } {
@@ -168,9 +168,11 @@ priv fn enrich(tools: Tools, store: audio_metadata.Cache, wanted_artist: str, wa
             artifact.path = tagged.clone()
         }
         check_cancel(cancel)?
+        let published = artifact.clone()
+        published.path = shown_path(published.path, out_dir, requested)
         emit(mut progress, cancel, Event {
             kind: "tagged", phase: "metadata", subphase: "complete", percent: 99.0,
-            step: .Some(5), total_steps: .Some(5), result: .Some(artifact.clone()),
+            step: .Some(5), total_steps: .Some(5), result: .Some(move published),
         })?
     }
     .Some(ResultMetadata { title: move metadata.title, artist: move metadata.artist, album: move metadata.album,
@@ -183,7 +185,7 @@ priv fn prepare_candidates(tools: Tools, settings: Settings, query: str, url: st
         std.sys.ProcSys, std.sys.Stdio, std.tasks.Tasks }
     fails { RunError, std.sys.IoError, Cancelled } {
     check_cancel(cancel)?
-    phase(mut progress, cancel, "search", 2, "searching sources", settings.verbose)?
+    phase(mut progress, cancel, "search", 2, "searching sources", settings)?
     let (artist, title) = split_query(query)
     let candidates: Vec<Candidate> = []
     let search_text = query.clone()
@@ -224,6 +226,7 @@ priv fn prepare_candidates(tools: Tools, settings: Settings, query: str, url: st
     }
     for item in ranked {
         check_cancel(cancel)?
+        diagnose(settings, "candidate: ${item.title} [${item.source} ${std.text.fmt_f64_fixed(item.duration, 0)}s] score=${item.score}")
         emit(mut progress, cancel, Event { kind: "candidate_found", phase: "search", candidate: .Some(event_candidate(item)) })?
     }
     let preferred = 0u64
@@ -240,7 +243,7 @@ priv fn prepare_candidates(tools: Tools, settings: Settings, query: str, url: st
 }
 
 priv fn acquire(tools: Tools, settings: Settings, query: str, cancel: std.tasks.CancelSource,
-    mut progress: Progress) -> (ExecutionResult, Option<Artifact>)
+    mut progress: Progress) -> (ExecutionResult, Option<Artifact>, Option<Insight>)
     needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process,
         std.sys.ProcSys, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
     fails { RunError, std.sys.IoError, Cancelled } {
@@ -250,19 +253,20 @@ priv fn acquire(tools: Tools, settings: Settings, query: str, cancel: std.tasks.
     check_cancel(cancel)?
     if settings.list_candidates {
         let count: Option<u64> = if ranked.is_empty() { .None } else { .Some(ranked.len()) }
-        return (ExecutionResult { target: query.clone(), status: "candidates", candidate_count: count, candidates: move ranked }, .None)
+        return (ExecutionResult { target: query.clone(), status: "candidates", candidate_count: count, candidates: move ranked }, .None, .None)
     }
     let count: Option<u64> = if ranked.is_empty() { .None } else { .Some(ranked.len()) }
     if ranked.is_empty() {
         ranked.push(Candidate { title: title.clone(), url: url.clone() })
     }
-    std.sys.Fs.make_dir_all(settings.out_dir)?
+    let requested = if settings.out_dir == "" { "." } else { settings.out_dir.clone() }
+    std.sys.Fs.make_dir_all(requested)?
     // TempDir requires an absolute base. Preserve the requested components for publication.
-    let out_dir = if std.path.OsPath.from_str(settings.out_dir).is_absolute() {
-        settings.out_dir.clone()
+    let out_dir = if std.path.OsPath.from_str(requested).is_absolute() {
+        requested.clone()
     } else {
         let cwd = std.sys.Fs.resolve(".")?
-        let relative = settings.out_dir
+        let relative = requested
         if relative == "." { move cwd }
         else if relative.starts_with("./") && !relative.starts_with(".//") { std.path.join(cwd, relative[2..].clone()) }
         else { std.path.join(cwd, relative) }
@@ -274,13 +278,14 @@ priv fn acquire(tools: Tools, settings: Settings, query: str, cancel: std.tasks.
     for offset in index..(if fixed { index + 1 } else { ranked.len() }) {
         check_cancel(cancel)?
         let item = ranked[offset]
+        if offset > index { diagnose(settings, "trying candidate ${offset - index + 1}: ${item.title} [${item.source}]") }
         let temp = std.r#test.TempDir.new_in(out_dir, "fetch-track-download")?
         defer std.r#test.TempDir.close_quiet(move temp)
         let stage = std.sys.Fs.resolve(temp.path())?
         if count.is_some() {
             emit(mut progress, cancel, Event { kind: "candidate_selected", phase: "search", candidate: .Some(event_candidate(item)) })?
         }
-        if offset == index { phase(mut progress, cancel, "download", 3, "downloading audio stream", settings.verbose)? }
+        if offset == index { phase(mut progress, cancel, "download", 3, "downloading audio stream", settings)? }
         path = try {
             attempt(tools, settings, item, stage, out_dir, settings.confirm_fingerprint && url.is_empty(), artist, title, store, cancel, mut progress)?
         } catch {
@@ -299,9 +304,14 @@ priv fn acquire(tools: Tools, settings: Settings, query: str, cancel: std.tasks.
     check_cancel(cancel)?
     if path.is_empty() { fail error(failure) }
     let artifact = Artifact { path: move path }
+    let insight: Option<Insight> = .None
     let verification: Option<Verification> = if settings.skip_verify { .None } else {
-        phase(mut progress, cancel, "verify", 4, "running audio quality & spectrum inspection", settings.verbose)?
-        try { .Some(verify_file(tools, artifact.path, settings.minimum, cancel)?.0) } catch {
+        phase(mut progress, cancel, "verify", 4, "running audio quality & spectrum inspection", settings)?
+        try {
+            let (report, found) = verify_file(tools, artifact.path, settings.minimum, cancel)?
+            insight = .Some(move found)
+            .Some(move report)
+        } catch {
             Cancelled {} | audio_metadata.Error.Cancelled => fail Cancelled {},
             _ => { std.sys.Stdio.eprintln("WARN: audio quality inspection failed; the downloaded master was kept"); .None },
         }
@@ -319,10 +329,11 @@ priv fn acquire(tools: Tools, settings: Settings, query: str, cancel: std.tasks.
         artifact.low_quality_reasons = report.low_quality_reasons.clone()
     }
     let metadata: Option<ResultMetadata> = if settings.skip_metadata { .None } else {
-        phase(mut progress, cancel, "metadata", 5, "enriching metadata & cover art", settings.verbose)?
-        enrich(tools, store, artist, title, selected.url, mut artifact, out_dir, cancel, mut progress)?
+        phase(mut progress, cancel, "metadata", 5, "enriching metadata & cover art", settings)?
+        enrich(tools, store, artist, title, selected.url, mut artifact, out_dir, requested, cancel, mut progress)?
     }
+    artifact.path = shown_path(artifact.path, out_dir, requested)
     (ExecutionResult { target: query.clone(), candidate_count: count,
         selected_candidate: if count.is_some() { .Some(move selected) } else { .None },
-        output_file: artifact.path.clone(), verification: move verification, metadata: move metadata }, .Some(move artifact))
+        output_file: artifact.path.clone(), verification: move verification, metadata: move metadata }, .Some(move artifact), move insight)
 }

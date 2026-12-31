@@ -1,0 +1,148 @@
+namespace fetch_track_cli
+
+/// What a verification found beyond its JSON record, for the human and agent reports.
+priv struct Insight {
+    title: str
+    description: str
+    radio: bool
+    sub_bass_dbfs: f64
+    kick_bass_dbfs: f64
+    bitrate_bps: u32
+    codec: str
+}
+
+/// The level of one frequency, in dBFS.
+priv fn goertzel_db(samples: [f32], count: u64, hertz: f64, rate: f64) -> f64 {
+    let coefficient = 2.0 * std.f64.cos(TAU * hertz / rate)
+    let previous = 0.0
+    let earlier = 0.0
+    for i in 0u64..count {
+        let next = samples[i].to_f64() + coefficient * previous - earlier
+        earlier = previous
+        previous = next
+    }
+    let power = previous * previous + earlier * earlier - coefficient * previous * earlier
+    let magnitude = std.f64.sqrt(std.num.max(power, 0.0)) / count.to_f64()
+    std.f64.round(20.0 * std.f64.log10(magnitude + 1.0e-9) * 100.0) / 100.0
+}
+
+priv fn mix_description(title: str, duration: f64, radio: bool) -> str {
+    if radio { return "Radio Edit" }
+    let name = std.text.lower(title)
+    for marker in ["original mix", "extended mix", "club mix", "dub mix", "extended version", "12 inch", "vip mix"] {
+        if name.contains(marker) { return "Original / Extended DJ Mix" }
+    }
+    if duration <= 240.0 { "Short Track (<= 4.0 mins)" }
+    else if duration >= 300.0 { "Full Length Track (> 5.0 mins)" }
+    else { "Standard Track (4.0 - 5.0 mins)" }
+}
+
+priv fn fixed(value: f64, digits: u64) -> str { std.text.fmt_f64_fixed(value, digits) }
+
+priv fn kilobits(bitrate_bps: u32) -> str { fixed((bitrate_bps / 100).to_f64() / 10.0, 1) }
+
+priv fn bitrate_shortfall(codec: str, bitrate_bps: u32, floor_bps: u32) -> str {
+    let label = if codec == "opus" { "Opus" } else { codec.clone() }
+    let floor = floor_bps / 1000
+    if bitrate_bps == 0 { "$label average bitrate could not be measured; it needs $floor kbps" }
+    else { "$label average bitrate ${kilobits(bitrate_bps)} kbps is below $floor kbps" }
+}
+
+priv fn recommendations(report: Verification, radio: bool) -> Vec<str> {
+    let found: Vec<str> = [if radio { "RADIO EDIT: This track is a radio edit." }
+        else { "MIX LENGTH: Track duration and mix structure are suitable for DJ mixing." }]
+    let minimum_khz = fixed(report.min_bandwidth_hz.to_f64() / 1000.0, 1)
+    if report.bandwidth_hz < report.min_bandwidth_hz {
+        found.push("LOW BANDWIDTH: Frequency cutoff (${report.bandwidth_hz} Hz) below minimum threshold (${report.min_bandwidth_hz} Hz).")
+    } else if report.meets_minimum {
+        found.push("AUDIO BANDWIDTH: Clean frequency response (${report.bandwidth_rating}).")
+    } else {
+        found.push("AUDIO BANDWIDTH: Frequency cutoff ${fixed(report.bandwidth_hz.to_f64() / 1000.0, 1)} kHz reaches the $minimum_khz kHz minimum; see LOW BITRATE.")
+    }
+    if report.low_quality_reasons.contains("bitrate_below_minimum") {
+        let label = if report.codec == "opus" { "Opus" } else { report.codec.clone() }
+        let shortfall = bitrate_shortfall(report.codec, report.bitrate_bps, report.min_bitrate_bps ?? 0)
+        found.push("LOW BITRATE: $shortfall at a $minimum_khz kHz minimum. $label frequency cutoffs do not reflect bitrate.")
+    }
+    found
+}
+
+priv fn duration_text(seconds: f64) -> str {
+    let whole = seconds.to_u64()
+    let rest = whole % 60
+    let pad = if rest < 10 { "0" } else { "" }
+    "${whole / 60}:$pad$rest"
+}
+
+priv fn gain_text(gain: f64) -> str {
+    let sign = if gain > 0.0 { "+" } else { "" }
+    "$sign${fixed(gain, 1)} dB"
+}
+
+priv fn codec_summary(insight: Insight) -> str {
+    let codec = if insight.codec.is_empty() { "unknown" } else { insight.codec.clone() }
+    if insight.bitrate_bps == 0 { "$codec, bitrate unmeasured" } else { "$codec ${kilobits(insight.bitrate_bps)} kbps" }
+}
+
+priv fn agent_quality(report: Verification, insight: Insight) -> str {
+    let khz = fixed(report.bandwidth_hz.to_f64() / 1000.0, 1)
+    "duration: ${duration_text(report.duration_seconds)} (${insight.description})\nbandwidth: $khz kHz (${report.bandwidth_rating})\ncodec: ${codec_summary(insight)}\ndynamics: peak=${fixed(report.peak_dbfs, 2)} dBFS rms=${fixed(report.rms_dbfs, 2)} dBFS gain=${gain_text(report.gain_offset_db)}\nstatus: ${report.status}\n"
+}
+
+priv fn human_quality(report: Verification, insight: Insight) -> str {
+    let khz = fixed(report.bandwidth_hz.to_f64() / 1000.0, 1)
+    "Duration: ${duration_text(report.duration_seconds)} (${insight.description})\nBandwidth: ${report.bandwidth_rating} ($khz kHz)\nCodec: ${codec_summary(insight)}\nPeak / RMS: ${fixed(report.peak_dbfs, 2)} dBFS / ${fixed(report.rms_dbfs, 2)} dBFS\nGain Offset: ${gain_text(report.gain_offset_db)}\n"
+}
+
+/// The `track verify` report.
+priv fn verification_report(target: str, report: Verification, insight: Insight, mode: cli_command_kit.Mode) -> str
+    needs { std.sys.Env } {
+    let title = cli_command_kit.display_message(insight.title)
+    let found = recommendations(report, insight.radio)
+    if mode == .Agent {
+        let output = "target: ${cli_command_kit.display_message(target)}\ntitle: $title\n${agent_quality(report, insight)}"
+        for line in found { output.push("rec: $line\n") }
+        return output
+    }
+    let output = "Title: $title\n${human_quality(report, insight)}Sub / Kick: ${fixed(insight.sub_bass_dbfs, 2)} dBFS / ${fixed(insight.kick_bass_dbfs, 2)} dBFS\n${report.status}\n\nRecommendations:\n"
+    for line in found { output.push("  $line\n") }
+    output
+}
+
+/// The acquisition summary.
+priv fn acquisition_summary(result: ExecutionResult, insight: Option<Insight>, mode: cli_command_kit.Mode) -> str
+    needs { std.sys.Env } {
+    let path = cli_command_kit.display_message(result.output_file)
+    let output = ""
+    if mode == .Agent { output.push("target: ${cli_command_kit.display_message(result.target)}\n") }
+    if result.selected_candidate is .Some(chosen) {
+        output.push(if mode == .Agent { "candidate: ${chosen.title} [${chosen.source}] (${chosen.url})\n" }
+            else { "Selected: \"${chosen.title}\" [${chosen.source}]\n" })
+    }
+    if result.verification is .Some(report) && insight is .Some(found) {
+        if mode == .Agent {
+            output.push(agent_quality(report, found))
+        } else {
+            let status = if report.status.starts_with("STATUS: ") { report.status[8..].clone() } else { report.status.clone() }
+            output.push("${human_quality(report, found)}Status: $status\n")
+        }
+    }
+    if result.metadata is .Some(tags) {
+        let identity = "\"${tags.artist} - ${tags.title}\" (${tags.album}, ${tags.year}) [${tags.source}]"
+        output.push(if mode == .Agent { "metadata: $identity\n" } else { "Matched: $identity\n" })
+    }
+    output.push(if mode == .Agent { "output: $path\n" } else { "DONE: $path\n" })
+    output
+}
+
+/// A published path as the caller asked for it: under `--out-dir` as written, without a leading
+/// `./`. `absolute` is the directory the work ran in.
+priv fn shown_path(path: str, absolute: str, requested: str) -> str {
+    if !path.starts_with("$absolute/") { return path.clone() }
+    let name = path[absolute.len() + 1..].clone()
+    let base = requested.clone()
+    while base == "." || base.starts_with("./") {
+        base = if base == "." { "" } else { base[2..].clone() }
+    }
+    if base == "" { name } else if base.ends_with("/") { "$base$name" } else { "$base/$name" }
+}

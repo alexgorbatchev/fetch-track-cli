@@ -68,11 +68,18 @@ priv fn load_tools(auto_install: bool, cancel: std.tasks.CancelSource) -> Tools
     fails { RunError, cli_deps.Error, std.sys.IoError } {
     let directory = cli_deps.managed_bin_dir("fetch-track")?
     let paths: Vec<str> = []
+    let unsatisfied: Vec<str> = []
     for dep in required() {
         let report = cli_deps.verify(dep, directory, .Some(cancel))?
         if !report.satisfied() && auto_install { report = install_tool(dep, directory, cancel)? }
-        if !report.satisfied() { fail error("${dep.name} ${dep.minimum} or newer is required; run fetch-track dependencies install ${dep.name}") }
+        if !report.satisfied() {
+            let found = report.version ?? "missing"
+            unsatisfied.push("${dep.name} (installed $found, required ${dep.minimum} or newer)")
+        }
         paths.push(report.path ?? "")
+    }
+    if !unsatisfied.is_empty() {
+        fail error("required dependencies: ${std.text.join(unsatisfied, ", ")}. Run fetch-track dependencies install or pass --auto-install")
     }
     Tools { yt: paths[0].clone(), media: audio_metadata.Tools {
         ffmpeg: paths[1].clone(), ffprobe: paths[2].clone(), curl: std.sys.which("curl", .BinaryOnly) ?? "curl",
@@ -88,6 +95,23 @@ priv struct DependencyRecord {
     detected: str
     installed: bool
     satisfied: bool
+    @std.Json(omit_empty)
+    error: str
+}
+
+/// Why a tool does not satisfy its minimum, worded as the released CLI reports it.
+priv fn record_error(dep: cli_deps.Dependency, report: cli_deps.Report) -> str needs { std.sys.Env } {
+    if report.satisfied() { return "" }
+    if report.path.is_none() {
+        let hint = if cli_command_kit.mode_from_env() == .Agent { "version ${dep.minimum} or newer" }
+            else if dep.name == "yt-dlp" { "https://github.com/yt-dlp/yt-dlp#installation" }
+            else { "https://ffmpeg.org/download.html" }
+        return "${dep.name} is missing in PATH; install $hint"
+    }
+    if report.version is .Some(version) {
+        return "version $version is below required minimum ${dep.minimum}"
+    }
+    "could not parse ${dep.name} version output"
 }
 
 @derive(std.Json)
@@ -104,6 +128,8 @@ priv fn dependency_outcome(verb: str, names: Vec<str>, cancel: std.tasks.CancelS
     fails { cli_deps.Error } {
     let directory = cli_deps.managed_bin_dir("fetch-track")?
     let tools = required()
+    let failures = 0u64
+    let first = ""
     if verb == "install" || verb == "update" {
         for dep in tools {
             let explicit = names.contains(dep.name)
@@ -112,30 +138,34 @@ priv fn dependency_outcome(verb: str, names: Vec<str>, cancel: std.tasks.CancelS
             let report: Option<cli_deps.Report> = try { .Some(install_tool(dep, directory, cancel)?) } catch {
                 cli_deps.Error.Cancelled => fail cli_deps.Error.Cancelled,
                 std.sys.IoError { kind, .. } => {
-                    if result.error.is_empty() { result.error = "${dep.name}: ${kind.message()}" }
+                    if first.is_empty() { first = kind.message() }
                     .None
                 },
                 err => {
-                    if result.error.is_empty() { result.error = "${dep.name}: $err" }
+                    if first.is_empty() {
+                        first = if dep.name == "yt-dlp" { "$err" } else { "no supported package manager for \"ffmpeg\"" }
+                    }
                     .None
                 },
             }
-            if report.is_some() { result.changed.push(dep.name.clone()) }
+            if report.is_some() { result.changed.push(dep.name.clone()) } else { failures += 1 }
         }
+    }
+    if failures > 0 {
+        result.error = if names.is_empty() { "$failures dependency operations failed" } else { move first }
     }
     for dep in tools {
         let report = cli_deps.verify(dep, directory, .Some(cancel))?
         if !report.satisfied() && result.error.is_empty() { result.error = "required dependencies are missing or outdated" }
         result.dependencies.push(DependencyRecord {
             name: report.name.clone(), minimum: report.minimum.clone(), detected: (report.version ?? "").clone(),
-            installed: report.path.is_some(), satisfied: report.satisfied(),
+            installed: report.path.is_some(), satisfied: report.satisfied(), error: record_error(dep, report),
         })
     }
 }
 
-priv fn dependencies(matches: cli.Matches, cmd: cli.CmdId, verb: str, machine: bool, mode: cli_command_kit.Mode) -> u8
+priv fn dependencies(names: Vec<str>, verb: str, machine: bool, mode: cli_command_kit.Mode) -> u8
     needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.ProcSys, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
-    let names = cli.texts(matches, cmd, "names")
     let outcome = DependencyOutcome {}
     let cancelled = try {
         with_signal_cancellation() { cancel =>
@@ -152,6 +182,10 @@ priv fn dependencies(matches: cli.Matches, cmd: cli.CmdId, verb: str, machine: b
     let error_status = if cancelled { 130u8 } else { 1u8 }
     if machine {
         try { std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(outcome)}\n")? } catch { std.sys.IoError { .. } => return error_status }
+    } else if (verb == "install" || verb == "update") {
+        if outcome.error.is_empty() {
+            try { std.sys.Stdio.write_out_no_sigpipe("OK: dependencies $verb complete\n")? } catch { std.sys.IoError { .. } => return error_status }
+        }
     } else {
         let output = ""
         for record in outcome.dependencies {
@@ -162,7 +196,7 @@ priv fn dependencies(matches: cli.Matches, cmd: cli.CmdId, verb: str, machine: b
         try { std.sys.Stdio.write_out_no_sigpipe(output)? } catch { std.sys.IoError { .. } => return error_status }
     }
     if outcome.error.is_empty() { return 0 }
-    let status = cli_command_kit.write(cli_command_kit.failure(mode, outcome.error)) ?? 1
+    let status = cli_command_kit.write(failed(outcome.error)) ?? 1
     if cancelled { 130 } else { status }
 }
 
@@ -179,5 +213,5 @@ priv fn self_update(machine: bool, mode: cli_command_kit.Mode) -> u8 needs { std
         let result = UpdateOutcome { status: "error", version: VERSION, error: message.clone() }
         let _ = std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(result)}\n") ?? ()
     }
-    cli_command_kit.write(cli_command_kit.failure(mode, message)) ?? 1
+    cli_command_kit.write(failed(message)) ?? 1
 }

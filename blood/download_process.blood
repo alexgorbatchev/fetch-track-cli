@@ -56,14 +56,12 @@ priv fn download_line(line: [u8], mut path: str, cancel: std.tasks.CancelSource,
         let update: Transfer = try { std.json.decode(text[progress_prefix.len()..])? } catch {
             std.json.Bad { .. } => return,
         }
-        // Process output can report "finished" before the download returns a usable file.
-        if update.status != "downloading" { return }
         let total = update.total_bytes ?? update.total_bytes_estimate ?? 0.0
-        let received = update.downloaded_bytes ?? 0.0
-        let percent = if total > 0.0 { 40.0 + std.f64.clamp(received / total, 0.0, 1.0) * 20.0 } else { 40.0 }
-        if percent > progress.percent {
-            emit(mut progress, cancel, Event { kind: "progress", phase: "download", percent, message: update.status.clone() })?
-        }
+        let percent = if total > 0.0 && update.downloaded_bytes is .Some(received) {
+            40.0 + std.f64.clamp(received / total, 0.0, 1.0) * 20.0
+        } else { progress.percent }
+        // A retried client starts over; reported progress never moves backwards.
+        emit(mut progress, cancel, Event { kind: "progress", phase: "download", percent: std.num.max(percent, progress.percent), message: update.status.clone() })?
     }
 }
 

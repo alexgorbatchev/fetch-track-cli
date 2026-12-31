@@ -375,8 +375,10 @@ def check_retry(fixture, binary, is_rust=False):
         assert fixture.clients == [f"{client} {original}" for client in CLIENTS], fixture.clients
         assert [event["candidate"]["url"] for event in events if event.get("type") == "candidate_selected"] == [original]
         updates = [event for event in events if event.get("type") == "progress"]
-        assert [event["percent"] for event in updates] == [50, 56], updates
-        assert all(event["message"] == "downloading" for event in updates), updates
+        # As in the Rust CLI, every extractor line is reported and a retry never moves backwards.
+        percents = [event["percent"] for event in updates]
+        assert percents == sorted(percents) and percents[0] == 50 and percents[-1] == 60, updates
+        assert {event["message"] for event in updates} == {"downloading", "finished"}, updates
         assert events[-2]["type"] == "complete" and events[-2]["percent"] == 100, events
         assert sorted(Path(events[-1]["output_file"]).parent.iterdir()) == [Path(events[-1]["output_file"])]
 

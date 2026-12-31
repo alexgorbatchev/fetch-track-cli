@@ -147,7 +147,7 @@ priv fn opus_bitrate(tools: Tools, path: str, duration: f64, cancel: std.tasks.C
     if seconds <= 0.0 { 0 } else { std.f64.round(bits.to_f64() / seconds).to_u32() }
 }
 
-priv fn verify_file(tools: Tools, path: str, minimum: u32, cancel: std.tasks.CancelSource) -> (Verification, bool)
+priv fn verify_file(tools: Tools, path: str, minimum: u32, cancel: std.tasks.CancelSource) -> (Verification, Insight)
     needs { std.sys.Clock, std.sys.Process, std.sys.ProcSys } fails { RunError, std.sys.IoError, audio_metadata.Error, Cancelled } {
     let info = audio_metadata.inspect(tools.media, path, audio_metadata.CancellationToken {}, .Some(cancel))?
     let rate = std.num.min(48_000u32, info.sample_rate_hz).to_u64()
@@ -197,7 +197,7 @@ priv fn verify_file(tools: Tools, path: str, minimum: u32, cancel: std.tasks.Can
     }
     if bitrate < floor {
         reasons.push("bitrate_below_minimum")
-        descriptions.push("Opus average bitrate ${bitrate.to_f64() / 1000.0} kbps is below 145 kbps")
+        descriptions.push(bitrate_shortfall(info.codec, bitrate, floor))
     }
     let title = if info.title.is_empty() { file_stem(path) } else { info.title.clone() }
     let radio = radio_edit(title)
@@ -209,20 +209,29 @@ priv fn verify_file(tools: Tools, path: str, minimum: u32, cancel: std.tasks.Can
     } else if radio { "STATUS: Downloaded track is a radio edit." }
     else if bandwidth < 19000 || (info.codec == "opus" && bitrate < 145000) { "STATUS: Standard fidelity audio suitable for mixing." }
     else { "STATUS: High fidelity audio suitable for mixing." }
+    let insight = Insight {
+        title: title.clone(), description: mix_description(title, info.duration_seconds, radio), radio,
+        sub_bass_dbfs: goertzel_db(samples[..], dynamics, 45.0, rate.to_f64()),
+        kick_bass_dbfs: goertzel_db(samples[..], dynamics, 90.0, rate.to_f64()),
+        bitrate_bps: bitrate, codec: info.codec.clone(),
+    }
     (Verification {
         duration_seconds: info.duration_seconds, codec: move info.codec, bitrate_bps: bitrate,
         bandwidth_hz: bandwidth, bandwidth_rating: move rating, min_bandwidth_hz: minimum, min_bitrate_bps: if floor == 0 { .None } else { .Some(floor) },
         meets_minimum: meets, low_quality_reasons: move reasons, peak_dbfs: std.f64.round(decibels(peak) * 100.0) / 100.0,
         rms_dbfs: std.f64.round(rms * 100.0) / 100.0, gain_offset_db: std.f64.round((-12.0 - rms) * 10.0) / 10.0,
         status: move status,
-    }, radio)
+    }, insight)
 }
 
-priv fn verify_target(tools: Tools, options: Settings, target: str, cancel: std.tasks.CancelSource, mut progress: Progress) -> (Verification, bool)
+priv fn verify_target(tools: Tools, options: Settings, target: str, cancel: std.tasks.CancelSource, mut progress: Progress) -> (Verification, Insight)
     needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.tasks.Tasks }
     fails { RunError, std.sys.IoError, audio_metadata.Error, Cancelled } {
     let url = source_url(target)
-    if url.is_empty() { return verify_file(tools, target, options.minimum, cancel)? }
+    if url.is_empty() {
+        try { let _ = std.sys.Fs.stat(target)? } catch { std.sys.IoError { kind, .. } => fail error(os_error(kind)) }
+        return verify_file(tools, target, options.minimum, cancel)?
+    }
     let cwd = std.sys.Fs.resolve(".")?
     let stage = std.r#test.TempDir.new_in(cwd, "fetch-track-verify")?
     defer std.r#test.TempDir.close_quiet(move stage)

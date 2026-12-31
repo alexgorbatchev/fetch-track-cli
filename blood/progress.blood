@@ -8,7 +8,6 @@ priv struct Event {
     @std.Json(rename: "type")
     kind: str
     phase: str
-    percent: f64 = 0.0
     @std.Json(omit_empty)
     subphase: str = ""
     @std.Json(omit_empty)
@@ -17,12 +16,13 @@ priv struct Event {
     total_steps: Option<u64> = .None
     @std.Json(omit_empty)
     message: str = ""
+    percent: f64 = 0.0
     @std.Json(omit_empty)
     candidate: Option<EventCandidate> = .None
     @std.Json(omit_empty)
-    result: Option<Artifact> = .None
-    @std.Json(omit_empty)
     metadata: Option<EventMetadata> = .None
+    @std.Json(omit_empty)
+    result: Option<Artifact> = .None
     @std.Json(omit_empty)
     error: str = ""
 }
@@ -68,7 +68,7 @@ priv fn open_progress(address: str, job_id: str, cancel: std.tasks.CancelSource)
         std.tasks.Cancelled {} => fail Cancelled {},
         cli_event_stream.ConnectTimeout {} => fail error("progress connection timed out"),
         cli_event_stream.InvalidTarget { .. } => fail error("invalid progress destination: $address"),
-        std.sys.IoError { kind, .. } => fail error("could not open progress stream: ${kind.message()}"),
+        std.sys.IoError { kind, .. } => fail error(os_error(kind)),
         _ => fail error("could not open progress stream"),
     }
 }
@@ -116,10 +116,22 @@ priv fn emit(mut progress: Progress, cancel: std.tasks.CancelSource, move event:
     if event.kind == "phase_start" { progress.phase = move event.phase }
 }
 
-priv fn phase(mut progress: Progress, cancel: std.tasks.CancelSource, name: str, step: u64, message: str, verbose: bool)
+priv fn phase(mut progress: Progress, cancel: std.tasks.CancelSource, name: str, step: u64, message: str, settings: Settings)
     needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks }
     fails { RunError, Cancelled } {
-    if verbose { std.sys.Stdio.eprintln(message) }
+    emit_phase(mut progress, cancel, name, step, message)?
+    diagnose(settings, "$name...")
+}
+
+priv fn diagnose(settings: Settings, message: str) needs { std.sys.Clock, std.sys.Stdio } {
+    if !settings.verbose { return }
+    let elapsed = if settings.since is .Some(start) { "[${(std.sys.Clock.now() - start) / 1_000_000}ms] " } else { "" }
+    std.sys.Stdio.eprintln("$elapsed$message")
+}
+
+priv fn emit_phase(mut progress: Progress, cancel: std.tasks.CancelSource, name: str, step: u64, message: str)
+    needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.tasks.Tasks }
+    fails { RunError, Cancelled } {
     emit(mut progress, cancel, Event {
         kind: "phase_start", phase: name.clone(), step: .Some(step), total_steps: .Some(5),
         message: message.clone(), percent: (step - 1).to_f64() * 20.0,

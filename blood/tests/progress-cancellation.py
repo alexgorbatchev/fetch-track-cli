@@ -38,7 +38,7 @@ def expect_result(process, expected, message):
     stdout, stderr = process.communicate(timeout=3)
     assert process.returncode == expected, (process.returncode, stdout, stderr)
     assert json.loads(stdout)["error"] == message, stdout
-    assert stderr == f"error: {message}\n", stderr
+    assert stderr == f"ERR: {message}\n", stderr
 
 
 def opening(cli, signum):
@@ -160,14 +160,15 @@ def stalled(cli, ffmpeg, ffprobe, case, signum):
                     (root / "release").touch()
                     if case == "completion":
                         wait_for(process, output / MASTER)
-                    time.sleep(0.12)
+                    # Every required tool is version-checked before the failure is reported.
+                    time.sleep(0.6 if case == "error-delivery" else 0.12)
                     assert process.poll() is None
                     sent = time.monotonic()
                     if signum is not None:
                         process.send_signal(signum)
                     if shared_stdout:
                         stdout, stderr = process.communicate(timeout=3)
-                        assert stdout is None and stderr == "error: cancelled\n", stderr
+                        assert stdout is None and stderr == "ERR: cancelled\n", stderr
                         assert process.returncode == 130, process.returncode
                     elif shared_stderr:
                         stdout, stderr = process.communicate(timeout=3)
@@ -187,7 +188,9 @@ def stalled(cli, ffmpeg, ffprobe, case, signum):
                         reader = None
                         raw = stream.read()
                     records = [json.loads(line) for line in raw.rstrip(b"x").splitlines()]
-                    assert records and all(record["job_id"] == "fixture" for record in records), records
+                    # A missing tool fails before any phase starts, so only that case has no records.
+                    assert records or case == "error-delivery", records
+                    assert all(record["job_id"] == "fixture" for record in records), records
                     assert [e["sequence"] for e in records] == list(range(1, len(records) + 1)), records
                     assert all(e["type"] not in ("complete", "error") for e in records), records
                     assert previous.read_bytes() == b"previously committed bytes"

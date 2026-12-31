@@ -110,7 +110,7 @@ def run_case(cli, case, args, expected, signum, admitted=False, baseline=False, 
                                    for record in records), records
                         assert records[-1]["error"] == "cancelled", records
                         if "--progress-target" in args:
-                            assert [record.get("type") for record in records[:-1]] == ["phase_start", "error"], records
+                            assert [record.get("type") for record in records[:-1]] == ["error"], records
                             assert all(record.get("phase") == "dependencies" for record in records[:-1]), records
                     with (root / "lock").open() as lock:
                         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

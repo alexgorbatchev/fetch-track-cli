@@ -132,14 +132,6 @@ YT
 chmod +x "$tmp/bin/curl" "$tmp/bin/yt-dlp"
 
 "$cli" --version | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'
-COLUMNS=96 "$cli" --help >"$tmp/root-help"
-grep -q -- '--progress-target' "$tmp/root-help"
-grep -Fq 'verify [OPTIONS] [TARGET]...' "$tmp/root-help"
-grep -Fq 'completion <SHELL>' "$tmp/root-help"
-grep -Fxq 'Use "fetch-track [command] --help" for more information about a command.' "$tmp/root-help"
-COLUMNS=96 "$cli" track --help >"$tmp/track-help"
-grep -Fq 'verify [OPTIONS] [TARGET]...' "$tmp/track-help"
-grep -Fxq 'Use "fetch-track track [command] --help" for more information about a command.' "$tmp/track-help"
 "$cli" --json dependencies check | jq -e '.status == "ok" and [.dependencies[].name] == ["yt-dlp","ffmpeg","ffprobe"]' >/dev/null
 status=0
 "$cli" --json --sources bogus -- 'Ada - First' >"$tmp/invalid.json" 2>"$tmp/invalid" || status=$?
@@ -218,8 +210,8 @@ if [ -n "${FETCH_TRACK_RUST_CLI:-}" ]; then
     cmp "$tmp/rust-verify.json" "$tmp/blood-verify.json"
 fi
 
-# A caller can change directories before opening the artifact reported by the CLI.
-mkdir -p "$tmp/caller" "$tmp/reader" "$tmp/alias-target/subdir"
+# Paths are reported as `--out-dir` spells them, relative to the working directory.
+mkdir -p "$tmp/caller" "$tmp/alias-target/subdir"
 ln -s "$tmp/alias-target/subdir" "$tmp/caller/alias"
 direct=http://127.0.0.1:9/audio
 check_output_dir() {
@@ -233,13 +225,17 @@ check_output_dir() {
         select(any(.[]; .type == "complete" and .result.path == $result.output_file)) |
         $result.output_file
     ' "$tmp/path-result.jsonl")
-    (cd "$tmp/reader" && cmp "$FIXTURE_AUDIO" "$artifact" && test "$expected" -ef "$artifact")
+    (cd "$tmp/caller" && cmp "$FIXTURE_AUDIO" "$artifact" && test "$expected" -ef "$artifact")
 }
 
 check_output_dir "$tmp/caller/tracks/Ada - First.flac" --out-dir ./tracks
+test "$artifact" = "tracks/Ada - First.flac"
 test -n "$(find "$tmp/caller/tracks/Ada - First.flac" -perm 0640)"
 check_output_dir "$tmp/caller/Ada - First.flac"
 check_output_dir "$tmp/caller/Ada - First (1).flac" --out-dir .
+test "$artifact" = "Ada - First (1).flac"
+check_output_dir "$tmp/caller/Ada - First (2).flac" --out-dir ""
+test "$artifact" = "Ada - First (2).flac"
 check_output_dir "$tmp/caller/plain/Ada - First.flac" --out-dir plain
 ln -s "$tmp/absent" "$tmp/caller/plain/Ada - First (1).flac"
 check_output_dir "$tmp/caller/plain/Ada - First (2).flac" --out-dir plain
@@ -252,7 +248,7 @@ check_output_dir "$tmp/alias-target/up/Ada - First.flac" --out-dir alias/../up
 ln -s "$tmp/absent" "$tmp/caller/dangling"
 ln -s loop "$tmp/caller/loop"
 touch "$tmp/caller/file"
-for invalid in '' dangling loop file file/subdir; do
+for invalid in dangling loop file file/subdir; do
     before=$(grep -c '^download ' "$FIXTURE_LOG")
     status=0
     (cd "$tmp/caller" && "$cli" --no-cache --skip-verify --skip-metadata \

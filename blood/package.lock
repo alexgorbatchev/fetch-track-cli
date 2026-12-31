@@ -30,8 +30,8 @@ Lock {
       name: "cli_command_kit"
       url: "https://github.com/alexgorbatchev/cli-command-kit-blood.git"
       version: "0.1.0"
-      commit: "a72e5650d0bec42c43b2b09f677a3fad62390b9b"
-      hash: "blake3:58d7a9e93fc3d5029570e5e6931fdabc7bab288ad08c75ed6e00e9041627ac69"
+      commit: "81309425da7cdcd3c54163071df721825334fdd9"
+      hash: "blake3:cdcbd7b08382e9c218e01d1cdae44f2561574691a9535854675a95a04baa4566"
       caps: [.Env, .Fs, .Process, .Stdio]
     }
     LockedDep {

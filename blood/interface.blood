@@ -1,0 +1,218 @@
+namespace fetch_track_cli
+
+priv const PROGRAM: str = "fetch-track"
+
+priv fn skill_source() -> cli_command_kit.SkillSource {
+    cli_command_kit.SkillSource { repository: "alexgorbatchev/fetch-track-cli", branch: "main" }
+}
+
+priv fn help_flag() -> cli_command_kit.TreeParam {
+    cli_command_kit.TreeParam { id: "help", short: "h", long: "help", help: "Print help" }
+}
+
+priv fn switch(id: str, help: str) -> cli_command_kit.TreeParam {
+    cli_command_kit.TreeParam { id: id.clone(), long: id.clone(), help: help.clone(), default: .Some("false") }
+}
+
+priv fn global_switch(id: str, help: str) -> cli_command_kit.TreeParam {
+    let param = switch(id, help)
+    param.global = true
+    param
+}
+
+priv fn short_switch(id: str, short: str, help: str) -> cli_command_kit.TreeParam {
+    let param = switch(id, help)
+    param.short = short.clone()
+    param
+}
+
+priv fn version_flag() -> cli_command_kit.TreeParam { global_switch("version", "Print the raw version") }
+priv fn json_flag() -> cli_command_kit.TreeParam { global_switch("json", "Output machine-readable JSON to stdout") }
+priv fn verbose_flag() -> cli_command_kit.TreeParam {
+    let param = global_switch("verbose", "Show detailed progress")
+    param.short = "v"
+    param
+}
+priv fn debug_flag() -> cli_command_kit.TreeParam { global_switch("debug", "Show detailed progress with elapsed milliseconds") }
+priv fn install_flag() -> cli_command_kit.TreeParam { global_switch("auto-install", "Install missing external tools without prompting") }
+
+/// A command's own parameters followed by the global flags and help, as the released help lists them.
+priv fn with_globals(move params: Vec<cli_command_kit.TreeParam>, help: str) -> Vec<cli_command_kit.TreeParam> {
+    params.push(version_flag())
+    params.push(json_flag())
+    params.push(verbose_flag())
+    params.push(debug_flag())
+    params.push(install_flag())
+    params.push(cli_command_kit.TreeParam { id: "help", short: "h", long: "help", help: help.clone() })
+    params
+}
+
+/// A free-form `--id <value_name>` option. Help names its type `string` unless the caller changes `kind`.
+priv fn option(id: str, value_name: str, help: str) -> cli_command_kit.TreeParam {
+    cli_command_kit.TreeParam { id: id.clone(), long: id.clone(), value_name: value_name.clone(), kind: "string", help: help.clone(), allow_empty: true }
+}
+
+priv fn words(id: str, value_name: str) -> cli_command_kit.TreeParam {
+    cli_command_kit.TreeParam { id: id.clone(), value_name: value_name.clone(), kind: "value", multiple: true, allow_empty: true }
+}
+
+/// A string as Rust's `{:?}` writes it.
+priv fn quoted(raw: str) -> str {
+    "\"${raw.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")}\""
+}
+
+priv fn check_sources(raw: str) -> str {
+    for part in raw.split(",") {
+        let source = part.trim()
+        if !(source is "youtube" | "soundcloud" | "bandcamp") {
+            return "sources must contain youtube, soundcloud and/or bandcamp"
+        }
+    }
+    ""
+}
+
+priv fn check_bandwidth(raw: str) -> str {
+    let parsed = try std.num.parse_f64(raw.trim())
+    let .Ok(value) = parsed else { return "invalid bandwidth value ${quoted(raw)}" }
+    if !std.f64.is_finite(value) || value < 0.0 {
+        return "min-bandwidth-khz must be zero (the default) or a positive number"
+    }
+    ""
+}
+
+priv fn check_target(raw: str) -> str {
+    if (try cli_event_stream.Target.parse(raw)) is .Ok(_) { "" } else { "invalid progress target ${quoted(raw)}" }
+}
+
+/// A bare path names a Unix socket; target URIs keep their transport.
+priv fn socket_address(raw: str) -> str { if raw.contains("://") { raw.clone() } else { "unix://$raw" } }
+
+priv fn check_socket(raw: str) -> str { check_target(socket_address(raw)) }
+
+priv fn bandwidth(id: str) -> cli_command_kit.TreeParam {
+    let param = option("min-bandwidth-khz", "KHZ", "Minimum audio bandwidth in kHz (Opus also needs 145 kbps average at 19 kHz+)")
+    param.id = id.clone()
+    param.kind = "float64"
+    param.default = .Some("19.0")
+    param.check = .Some(check_bandwidth)
+    param
+}
+
+priv fn root_params() -> Vec<cli_command_kit.TreeParam> {
+    let out_dir = option("out-dir", "DIRECTORY", "Save tracks in this directory")
+    out_dir.short = "o"
+    out_dir.default = .Some(".")
+    let sources = option("sources", "SOURCES", "Comma-separated search sources: youtube,soundcloud,bandcamp")
+    sources.short = "s"
+    sources.default = .Some("youtube,soundcloud")
+    sources.check = .Some(check_sources)
+    let skip_metadata = switch("skip-metadata", "Skip metadata lookup and tagging")
+    skip_metadata.aliases = ["no-metadata"]
+    let confirm = option("confirm-fingerprint", "BOOL", "Reject query downloads recognized as another recording")
+    confirm.kind = "bool"
+    confirm.allow_empty = false
+    confirm.default = .Some("true")
+    confirm.choices = ["true", "false"]
+    confirm.optional_value = .Some("true")
+    let skip_fingerprint = switch("skip-fingerprint", "Skip fingerprint confirmation")
+    skip_fingerprint.hidden = true
+    let runtime = option("js-runtime", "RUNTIME", "JavaScript runtime for yt-dlp")
+    runtime.allow_empty = false
+    runtime.default = .Some("auto")
+    runtime.choices = ["auto", "deno", "node", "bun", "quickjs", "none"]
+    let target = option("progress-target", "URI", "Stream NDJSON to unix://, tcp://, fd://, stdout, or stderr")
+    target.check = .Some(check_target)
+    let socket = option("progress-socket", "PATH", "Shortcut for --progress-target with a Unix socket path")
+    socket.check = .Some(check_socket)
+    [
+        version_flag(), json_flag(), verbose_flag(), debug_flag(),
+        words("query", "QUERY"),
+        move out_dir,
+        move sources,
+        switch("skip-verify", "Skip audio spectrum inspection"),
+        move skip_metadata,
+        short_switch("interactive", "i", "Choose among search candidates"),
+        switch("no-cache", "Bypass cached search and metadata"),
+        switch("list-candidates", "List ranked candidates as JSON without downloading"),
+        option("candidate-url", "URL", "Download only this previously listed candidate URL"),
+        bandwidth("min-bandwidth-khz"),
+        move confirm,
+        move skip_fingerprint,
+        move runtime,
+        install_flag(),
+        move target,
+        move socket,
+        option("job-id", "ID", "Job ID included in progress events"),
+        help_flag(),
+    ]
+}
+
+priv fn verify_params() -> Vec<cli_command_kit.TreeParam> {
+    with_globals([bandwidth("verify-bandwidth"), words("target", "TARGET")], "Print help")
+}
+
+priv fn dependency_params() -> Vec<cli_command_kit.TreeParam> {
+    let names = words("names", "DEPENDENCY")
+    names.allow_empty = false
+    names.choices = ["yt-dlp", "ffmpeg", "ffprobe"]
+    with_globals([move names], "Print help")
+}
+
+priv fn node(parent: u64, name: str, about: str, move params: Vec<cli_command_kit.TreeParam>) -> cli_command_kit.TreeCommand {
+    cli_command_kit.TreeCommand { name: name.clone(), about: about.clone(), parent, params }
+}
+
+/// A command that only selects a subcommand.
+priv fn group(parent: u64, name: str, about: str) -> cli_command_kit.TreeCommand {
+    let command = node(parent, name, about, with_globals([], "Print help"))
+    command.command_required = true
+    command.help_command = true
+    command
+}
+
+/// A command that runs without a subcommand and still accepts `help` below it.
+priv fn runnable_group(parent: u64, name: str, about: str) -> cli_command_kit.TreeCommand {
+    let command = node(parent, name, about, with_globals([], "Print help"))
+    command.help_command = true
+    command
+}
+
+priv fn aliased(move command: cli_command_kit.TreeCommand, move aliases: Vec<str>) -> cli_command_kit.TreeCommand {
+    command.aliases = move aliases
+    command
+}
+
+priv fn hidden(move command: cli_command_kit.TreeCommand) -> cli_command_kit.TreeCommand {
+    command.hidden = true
+    command
+}
+
+/// The released command tree, in the released display order.
+priv fn interface() -> cli_command_kit.Tree {
+    let commands: Vec<cli_command_kit.TreeCommand> = []
+    commands.push(node(0, PROGRAM, "Find, download, verify, and tag native audio tracks", root_params()))
+    let track = commands.len()
+    commands.push(group(0, "track", "Inspect audio tracks"))
+    let verify_about = "Inspect a file or URL for mix structure and audio quality"
+    commands.push(node(track, "verify", verify_about, verify_params()))
+    commands.push(hidden(node(0, "verify", verify_about, verify_params())))
+    let deps = commands.len()
+    commands.push(aliased(runnable_group(0, "dependencies", "Manage required external tools"), ["deps"]))
+    commands.push(node(deps, "check", "Check installed and required versions", with_globals([], "Print help")))
+    commands.push(aliased(node(deps, "install", "Install named or missing tools", dependency_params()), ["add", "get"]))
+    commands.push(aliased(node(deps, "update", "Update named tools or all tools", dependency_params()), ["upgrade"]))
+    let self_group = commands.len()
+    commands.push(group(0, "self", "Manage this executable"))
+    commands.push(node(self_group, "update", "Install a published release", with_globals([], "Print help")))
+    commands.push(hidden(aliased(node(0, "upgrade", "Install a published release", with_globals([], "Print help")), ["self-update", "update-self"])))
+    let skill = commands.len()
+    commands.push(node(0, "skill", "Print instructions or install the agent skill", with_globals([], "Print help")))
+    let install = node(skill, "install", "Install the agent skill in a target directory", with_globals(
+        [cli_command_kit.TreeParam { id: "dir", value_name: "dir", kind: "path", required: true, help: "Parent directory for the installed skill" }],
+        "Print help (see more with '--help')"))
+    install.long_about = "Use Git to download the skill and its companion files. Create the target directory if needed. Fail if it already contains an entry named after the skill."
+    commands.push(move install)
+    commands.push(node(0, "completion", "Generate a shell completion script", with_globals(
+        [cli_command_kit.TreeParam { id: "shell", value_name: "shell", kind: "value", required: true, help: "Shell to generate a completion script for", choices: ["bash", "elvish", "fish", "powershell", "zsh"] }], "Print help")))
+    cli_command_kit.Tree { commands, skill: true, single_use: true }
+}
