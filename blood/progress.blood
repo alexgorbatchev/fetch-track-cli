@@ -53,6 +53,7 @@ priv struct Progress {
     sequence: u64 = 0
     phase: str = "dependencies"
     percent: f64 = 0.0
+    spinner: Option<std.sync.Sink<str>> = .None
 }
 
 priv fn open_progress(address: str, job_id: str, cancel: std.tasks.CancelSource) -> Progress
@@ -120,6 +121,7 @@ priv fn phase(mut progress: Progress, cancel: std.tasks.CancelSource, name: str,
     needs { std.os.Libc, cli_event_stream.DescriptorSys, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks }
     fails { RunError, Cancelled } {
     emit_phase(mut progress, cancel, name, step, message)?
+    show_spinner(progress, name)
     diagnose(settings, "$name...")
 }
 

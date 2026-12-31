@@ -158,10 +158,18 @@ priv fn run_with_progress(query: str, options: Settings, verifying: bool, instal
     let shares_stdout = to_stdout || progress.target == .Some(.Fd { number: 1 })
     let shares_stderr = progress.target is .Some(.Stderr | .Fd { number: 2 })
     let insight: Option<Insight> = .None
-    let (result, status) = try {
+    let messages = std.sync.Channel.new<str>(8)
+    defer std.sync.Channel.release(move messages)
+    if !machine && mode == .Human && !options.verbose && std.sys.Stdio.is_tty(2) {
+        set_spinner(mut progress, .Some(std.sync.Channel.sink(messages)))
+    }
+    let (result, status) = scope {
+        let ticker = fork { spin(messages) }
+        let outcome = try {
         if !verifying { diagnose(options, "verifying dependencies...") }
         let tools = load_tools(install, mode, cancel)?
         let (result, status, artifact) = if verifying {
+            show_spinner(progress, "Verifying audio")
             let (report, found) = verify_target(tools, options, query, cancel, mut progress)?
             let status = if found.radio && !machine && mode == .Human { 2u8 } else { 0u8 }
             insight = .Some(move found)
@@ -190,6 +198,11 @@ priv fn run_with_progress(query: str, options: Settings, verifying: bool, instal
         audio_metadata.Error.Collision { path } => (ExecutionResult { target: query.clone(), status: "error", error: "output already exists: $path" }, 1u8),
         audio_metadata.Error.NoMatch => (ExecutionResult { target: query.clone(), status: "error", error: "no audio match" }, 1u8),
         err => (ExecutionResult { target: query.clone(), status: "error", error: "$err" }, 1u8),
+    }
+        set_spinner(mut progress, .None)
+        std.sync.Channel.close(messages)
+        std.tasks.Task.join_ok(move ticker)
+        outcome
     }
     if !result.error.is_empty() {
         if cancel.is_cancelled() {
@@ -225,6 +238,11 @@ priv fn run_with_progress(query: str, options: Settings, verifying: bool, instal
             if !failed_stderr { std.sys.Stdio.eprintln("could not close progress stream: ${kind.message()}") }
             false
         },
+    }
+    // Already released when the ticker stopped; this consumes the emptied field.
+    match move progress.spinner {
+        .Some(sink) => std.sync.Sink.release(move sink),
+        .None => (),
     }
     if !result.error.is_empty() {
         if machine && !shares_stdout {

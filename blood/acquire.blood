@@ -242,7 +242,12 @@ priv fn prepare_candidates(tools: Tools, settings: Settings, query: str, url: st
             }
         }
     }
-    let index = if settings.prompt && !ranked.is_empty() { choose(ranked, preferred, cancel)? } else { preferred }
+    let index = if settings.prompt && !ranked.is_empty() {
+        // The list is redrawn in place, so the spinner has to be gone first.
+        show_spinner(progress, "")
+        std.sys.Clock.sleep(std.time.millis(20))
+        choose(ranked, preferred, cancel)?
+    } else { preferred }
     (move ranked, move artist, move title, index)
 }
 

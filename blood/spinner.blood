@@ -1,0 +1,47 @@
+namespace fetch_track_cli
+
+/// Animate the newest message on stderr until the channel closes. An empty message hides it.
+priv fn spin(messages: std.sync.Channel<str>) needs { std.sys.Stdio } {
+    // The last of the Rust CLI's four tick strings marks a finished bar, so three animate.
+    let frames = ["-", "\\", "|"]
+    let message = ""
+    let drawn = false
+    loop (tick: u64 = 0) {
+        match std.sync.Channel.recv_timeout(messages, 100_000_000) {
+            .Ok(next) => message = next.clone(),
+            .Err(.Timeout) => (),
+            .Err(.Closed) => break,
+        }
+        if !message.is_empty() {
+            draw_spinner("\r\x1b[2K${frames[tick % 3]} $message")
+            drawn = true
+        } else if drawn {
+            draw_spinner("\r\x1b[2K")
+            drawn = false
+        }
+        continue(tick + 1)
+    }
+    if drawn { draw_spinner("\r\x1b[2K") }
+}
+
+priv fn draw_spinner(text: str) needs { std.sys.Stdio } {
+    let bytes = std.bytes.of_str(text)
+    // A spinner that cannot be drawn is not worth failing the run for.
+    let _written = try std.sys.Stdio.write_err_bytes(bytes[..])
+}
+
+/// Set the spinner message, when this run shows one.
+priv fn show_spinner(progress: Progress, message: str) {
+    if progress.spinner is .Some(sink) {
+        let _sent = std.sync.Sink.send(sink, message.clone())
+    }
+}
+
+/// Replace the run's spinner handle, releasing any earlier one.
+priv fn set_spinner(mut progress: Progress, move next: Option<std.sync.Sink<str>>) {
+    let previous = std.mem.replace(mut progress.spinner, move next)
+    match move previous {
+        .Some(sink) => std.sync.Sink.release(move sink),
+        .None => (),
+    }
+}
