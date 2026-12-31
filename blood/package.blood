@@ -25,7 +25,7 @@ Package {
         },
         Dep {
             name: "audio_metadata"
-            source: .Git { url: "https://github.com/alexgorbatchev/audio-metadata-blood.git", rev: "ddd77497437b959d116330015ddb2a837cf31e6b" }
+            source: .Git { url: "https://github.com/alexgorbatchev/audio-metadata-blood.git", rev: "c023729ad5a893afcf3fc26a893f6287efb73483" }
             caps: [.Clock, .Env, .Fs, .Process, .Random]
         }
     ]

@@ -349,6 +349,18 @@ def check_cache(fixture, binary, slot):
         assert status == 1 and "no matching candidate found" in (out + err) and len(calls) == expected_count, (status, out, err, calls)
 
 
+def check_large_record(fixture, binary):
+    """The released tool reads a cache record of any size."""
+    flags = ["--list-candidates", "--sources", "youtube"]
+    status, out, err, calls = fixture.run(binary, "versions", flags, cache="large")
+    assert status == 0 and len(calls) == 4, (status, out, err, calls)
+    expected = json.loads(out)
+    path, = (fixture.root / "cache-large").rglob("searches/*.json")
+    path.write_text(path.read_text() + " " * (9 * 1024 * 1024))
+    status, out, err, calls = fixture.run(binary, "failed", flags, cache="large")
+    assert status == 0 and json.loads(out) == expected and not calls, (status, err, calls)
+
+
 def check_shared_cache(fixture, blood, rust):
     """Records written by either binary answer the other one."""
     flags = ["--list-candidates", "--sources", "youtube"]
@@ -470,6 +482,7 @@ def main():
     rust = str(Path(reference).resolve()) if reference else None
     with tempfile.TemporaryDirectory(prefix="fetch-track-ranking-") as directory:
         fixture = Fixture(Path(directory))
+        check_large_record(fixture, blood)
         check_unicode_cache(fixture, blood, rust)
         check_sigma_cache(fixture, blood, rust)
         if rust:

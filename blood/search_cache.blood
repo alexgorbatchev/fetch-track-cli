@@ -25,7 +25,6 @@ priv struct SearchRecord {
     data: Vec<Candidate>
 }
 
-priv const CACHE_LIMIT: u64 = 8 * 1024 * 1024
 priv const PROBE_TTL_SECONDS: u64 = 86_400
 priv const SEARCH_TTL_SECONDS: u64 = 43_200
 
@@ -41,7 +40,7 @@ priv fn now_seconds() -> u64 needs { std.sys.Clock } {
 /// An unreadable or damaged record is a miss, so acquisition can go on.
 priv fn read_record(store: audio_metadata.Cache, space: str, key: str) -> str needs { std.sys.Fs } {
     if store.root.is_empty() { return "" }
-    let data = try { std.sys.Fs.read_regular_bounded(record_path(store, space, key), CACHE_LIMIT)? } catch {
+    let data = try { std.sys.Fs.read(record_path(store, space, key))? } catch {
         std.sys.IoError { .. } => return "",
     }
     std.text.from_utf8_lossy(data.view_of())
