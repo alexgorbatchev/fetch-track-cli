@@ -4,7 +4,7 @@ This branch builds a standalone Blood port of the fetch-track 1.13.1 CLI. It use
 
 ## Build and test
 
-From the repository root, run `just blood build` with Blood 0.0.26 on `PATH`. The executable is `blood/bin/fetch-track`. It needs yt-dlp 2024.08.01 or later and FFmpeg and ffprobe 4.4 or later. Metadata lookup also needs curl. Use `dependencies check` to inspect selected tool versions.
+From the repository root, run `just blood build` with Blood 0.0.28 on `PATH`. The executable is `blood/bin/fetch-track`. It needs yt-dlp 2024.08.01 or later and FFmpeg and ffprobe 4.4 or later. Metadata lookup also needs curl. Use `dependencies check` to inspect selected tool versions.
 
 ```sh
 just blood build
@@ -13,7 +13,7 @@ blood/bin/fetch-track track verify ./generated.flac
 just blood check
 ```
 
-The check runs the frozen build and linter, plus behavioral tests using generated audio, an extractor fixture, and stubbed provider responses. The tests need Bash, jq, Python 3, FFmpeg, and ffprobe. Set `FETCH_MIX_CLI` to an absolute path to the compiled Blood fetch-mix binary to exercise both compiled programs against a loopback tracklist. Set `FETCH_TRACK_RUST_CLI` to an absolute path to Rust fetch-track 1.13.1 to compare candidate ranking, cache behavior, extractor client order and download fallback, selection, and generated-tone verification from a file and a loopback URL against that release. The same variable runs both compiled programs over generated argument vectors (`tests/argv.py`) and over fixture acquisitions and verifications (`tests/pipeline-parity.py`), comparing exit codes, output, and written files. The shell completion scripts are copies of the ones the Rust release prints. Blood 0.0.26 does not provide a measured source-line coverage result for this port. The 90% line-coverage threshold is unverified.
+The check runs the frozen build and linter, plus behavioral tests using generated audio, an extractor fixture, and stubbed provider responses. The tests need Bash, jq, Python 3, FFmpeg, and ffprobe. Set `FETCH_MIX_CLI` to an absolute path to the compiled Blood fetch-mix binary to exercise both compiled programs against a loopback tracklist. Set `FETCH_TRACK_RUST_CLI` to an absolute path to Rust fetch-track 1.13.1 to compare candidate ranking, cache behavior, extractor client order and download fallback, selection, and generated-tone verification from a file and a loopback URL against that release. The same variable runs both compiled programs over generated argument vectors (`tests/argv.py`) and over fixture acquisitions and verifications (`tests/pipeline-parity.py`), comparing exit codes, output, and written files. The shell completion scripts are copies of the ones the Rust release prints. Blood 0.0.28 does not provide a measured source-line coverage result for this port. The 90% line-coverage threshold is unverified.
 
 ## Acquisition contract
 
@@ -39,4 +39,4 @@ Selection menus, the offer to install missing tools, self-update, the extractor 
 - Blood accepts only credential-free HTTP(S) candidate URLs, stages only regular files that resolve inside the download directory, and restricts FFmpeg remuxing to the file and pipe protocols.
 - curl is the HTTP transport, including for installing yt-dlp, which the Rust release downloads itself.
 - Blood does not update itself on Windows.
-- Blood 0.0.26 has no measured line coverage for this port. Live search, identification, artwork and release requests are replaced by fixtures. The signal and terminal fixtures run on macOS.
+- Blood 0.0.28 has no measured line coverage for this port. Live search, identification, artwork and release requests are replaced by fixtures. The signal and terminal fixtures run on macOS.

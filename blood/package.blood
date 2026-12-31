@@ -1,35 +1,35 @@
 Package {
     name: "fetch_track_cli"
     version: "1.13.1"
-    toolchain: "0.0.26"
+    toolchain: "0.0.28"
     entry: "fetch_track_cli.main"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     ffi: Ffi {}
     deps: [
         Dep {
             name: "cli_command_kit"
-            source: .Git { url: "https://github.com/alexgorbatchev/cli-command-kit-blood.git", rev: "0250daf69c4ffedae8565279fc310c6e792fea1f" }
+            source: .Git { url: "https://github.com/alexgorbatchev/cli-command-kit-blood.git", rev: "9bbf324d5a441079a7ea0456b1485f69caab82af" }
             caps: [.Env, .Fs, .Process, .Stdio]
         },
         Dep {
             name: "cli_event_stream"
-            source: .Git { url: "https://github.com/alexgorbatchev/cli-event-stream-blood.git", rev: "60ffeed6bcd72c19e554a9274de2ae1a358cd73e" }
+            source: .Git { url: "https://github.com/alexgorbatchev/cli-event-stream-blood.git", rev: "97ba5d60b78e1d4ceeb391e054ac34bd774eb707" }
             caps: [.Env, .Net, .Scheduler, .Stdio]
             allow_ffi: true
         },
         Dep {
             name: "cli_deps"
-            source: .Git { url: "https://github.com/alexgorbatchev/cli-deps-blood.git", rev: "bc7df5977654bb3ec6dd626240238d46892386ad" }
+            source: .Git { url: "https://github.com/alexgorbatchev/cli-deps-blood.git", rev: "92bccec0703c0c70e51d9f19a92a3fce6ff4346d" }
             caps: [.Env, .Fs, .Process]
             allow_ffi: true
         },
         Dep {
             name: "audio_metadata"
-            source: .Git { url: "https://github.com/alexgorbatchev/audio-metadata-blood.git", rev: "c023729ad5a893afcf3fc26a893f6287efb73483" }
+            source: .Git { url: "https://github.com/alexgorbatchev/audio-metadata-blood.git", rev: "a02cb64bca4758f279c8e288181dd8f72e187c66" }
             caps: [.Clock, .Env, .Fs, .Process, .Random]
         }
     ]
     grants: [
-        Grant { via: ["audio_metadata", "shazam"], caps: [.Clock, .Env, .Fs, .Process, .Random] },
+        Grant { via: ["audio_metadata", "shazam"], source: .Git { url: "https://github.com/alexgorbatchev/shazam-blood.git" }, caps: [.Clock, .Env, .Fs, .Process, .Random] },
     ]
 }
