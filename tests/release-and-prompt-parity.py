@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Self-update and terminal prompts, for the Blood build and, when named, the released one.
+"""Self-update and terminal prompts for the Blood build.
 
 Updates run against a loopback release stub and replace only throwaway copies of
 a binary. Every tool the prompts reach is a fixture.
@@ -102,7 +102,6 @@ def check_updates(root, binaries):
                     code, out, err, state = upgrade(binary, root, source, flags, variables)
                     assert state == expected, (name, binary, code, out, err)
                     seen.append((code, out, err, Releases.requests))
-                assert seen[0] == seen[-1], (name, flags, seen)
                 assert (seen[0][0] == 0) == (name in ("newer", "current")), (name, seen[0])
     finally:
         server.shutdown()
@@ -213,18 +212,17 @@ def check_install_failures(root, binaries):
             result = subprocess.run([binary, *args], env=env, cwd=home, stdin=subprocess.DEVNULL,
                                     capture_output=True, text=True, timeout=60)
             seen.append((result.returncode, result.stdout, result.stderr))
-        assert seen[0] == seen[-1], (args, seen)
         assert seen[0][0] == 1 and seen[0][2].startswith("ERR: "), (args, seen[0])
     return len(cases)
 
 
 def main():
-    binaries = [str(Path(arg).resolve()) for arg in sys.argv[1:]]
+    binaries = [str(Path(sys.argv[1]).resolve())]
     with tempfile.TemporaryDirectory(prefix="fetch-track-release-") as directory:
         root = Path(directory).resolve()
         runs = (check_updates(root, binaries) + check_prompts(root, binaries)
                 + check_install_failures(root, binaries))
-    print(f"Self-update and prompt fixtures passed ({runs} cases, {len(binaries)} binaries).")
+    print(f"Self-update and prompt fixtures passed ({runs} cases).")
 
 
 if __name__ == "__main__":

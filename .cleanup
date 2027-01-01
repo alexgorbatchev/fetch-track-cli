@@ -1,3 +1,2 @@
 [clean]
-	path = target/
-	path = blood/bin/
+	path = bin/

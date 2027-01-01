@@ -1,4 +1,4 @@
-"""Exercise compiled fetch-track binaries with an extractor that never uses the network."""
+"""Exercise the compiled fetch-track binary with an extractor that never uses the network."""
 
 import json
 import os
@@ -216,11 +216,11 @@ def listed(fixture, binary, case, sources="youtube", query=QUERY):
     assert result["status"] == "candidates", result
     candidates = result.get("candidates", [])
     assert result.get("candidate_count", 0) == len(candidates), result
-    # Rust omits zero-valued scores. Blood keeps the numeric field.
+    # Normalize a zero-valued score to the numeric field.
     return [{"score": 0, **item} for item in candidates], calls
 
 
-def check_catalog(fixture, blood, rust):
+def check_catalog(fixture, blood):
     cases = [
         ("versions", "youtube", QUERY, ["original", "radio", "remix"]),
         ("versions", "youtube", "Ada - Signal (Extended Mix)", ["original", "remix", "radio"]),
@@ -237,13 +237,6 @@ def check_catalog(fixture, blood, rust):
     for case, sources, query, expected in cases:
         actual, actual_calls = listed(fixture, blood, case, sources, query)
         assert [item["id"] for item in actual] == expected, (case, query, actual)
-        if rust:
-            oracle, oracle_calls = listed(fixture, rust, case, sources, query)
-            assert oracle == actual, (case, query, oracle, actual)
-            for prefix in ("ytsearch8:", "scsearch8:", "bcsearch8:"):
-                assert [call for call in actual_calls if prefix in call] == [
-                    call for call in oracle_calls if prefix in call
-                ], (case, query, actual_calls, oracle_calls)
     status, out, _, calls = fixture.run(blood, "unsafe", ["--list-candidates", "--sources", "youtube"])
     assert status == 1 and json.loads(out)["error"] == "no matching candidate found", (status, out)
     assert all(call.startswith("search ") for call in calls)
@@ -361,17 +354,6 @@ def check_large_record(fixture, binary):
     assert status == 0 and json.loads(out) == expected and not calls, (status, err, calls)
 
 
-def check_shared_cache(fixture, blood, rust):
-    """Records written by either binary answer the other one."""
-    flags = ["--list-candidates", "--sources", "youtube"]
-    for slot, writer, reader in (("from-rust", rust, blood), ("from-blood", blood, rust)):
-        status, out, err, calls = fixture.run(writer, "versions", flags, cache=slot)
-        assert status == 0 and len(calls) == 4, (status, out, err, calls)
-        expected = json.loads(out)
-        status, out, err, calls = fixture.run(reader, "failed", flags, cache=slot)
-        assert status == 0 and json.loads(out) == expected and not calls, (slot, status, out, err, calls)
-
-
 def check_retry(fixture, binary):
     flags = ["--json", "--sources", "youtube", "--progress-target", "stdout"]
     original = f"{HOST}/original"
@@ -412,7 +394,7 @@ def check_retry(fixture, binary):
     return outcomes
 
 
-def check_unicode_cache(fixture, blood, rust):
+def check_unicode_cache(fixture, blood):
     flags = ["--list-candidates", "--sources", "youtube"]
     query = "Ada - Cafe"
     slot = "unicode"
@@ -432,12 +414,9 @@ def check_unicode_cache(fixture, blood, rust):
 
     for search in ("Ada - Café", "Ada - Cafe\u0301"):
         assert len(candidates(blood, "unicode", search, "composed")) == 4
-    if rust:
-        for search in (query, "Ada - Café", "Ada - Cafe\u0301"):
-            assert len(candidates(rust, "unicode", search, "composed")) == 4
 
 
-def check_sigma_cache(fixture, blood, rust):
+def check_sigma_cache(fixture, blood):
     flags = ["--list-candidates", "--sources", "youtube"]
     query = "ΦΩΣ"
     slot = "sigma"
@@ -454,8 +433,6 @@ def check_sigma_cache(fixture, blood, rust):
     assert calls == ["search ytsearch8:ΦΩΣ"], calls
     assert len(list(home.rglob("searches/*.json"))) == 1
     assert candidates(blood, "failed", "final", cache=slot) == (rows, [])
-    if rust:
-        assert candidates(rust, "sigma", "final") == (rows, calls)
 
     # The artist/title query exercises Unicode lowercase in search expansion.
     with_artist = "Ada - ΦΩΣ"
@@ -465,35 +442,25 @@ def check_sigma_cache(fixture, blood, rust):
         "search ytsearch8:Ada φως official audio",
         "search ytsearch8:Ada - ΦΩΣ",
     ]
-    expanded = []
-    for binary in filter(None, (blood, rust)):
-        status, out, err, calls = fixture.run(binary, "sigma", flags, with_artist)
-        assert status == 0, (status, out, err, calls)
-        candidates_with_artist = json.loads(out)["candidates"]
-        assert [row["id"] for row in candidates_with_artist] == ["final"], out
-        assert calls == expected_calls, calls
-        expanded.append(candidates_with_artist)
-    assert expanded[0] == expanded[-1], expanded
+    status, out, err, calls = fixture.run(blood, "sigma", flags, with_artist)
+    assert status == 0, (status, out, err, calls)
+    candidates_with_artist = json.loads(out)["candidates"]
+    assert [row["id"] for row in candidates_with_artist] == ["final"], out
+    assert calls == expected_calls, calls
 
 
 def main():
     blood = str(Path(sys.argv[1]).resolve())
-    reference = sys.argv[2] if len(sys.argv) > 2 else os.environ.get("FETCH_TRACK_RUST_CLI")
-    rust = str(Path(reference).resolve()) if reference else None
     with tempfile.TemporaryDirectory(prefix="fetch-track-ranking-") as directory:
         fixture = Fixture(Path(directory))
         check_large_record(fixture, blood)
-        check_unicode_cache(fixture, blood, rust)
-        check_sigma_cache(fixture, blood, rust)
-        if rust:
-            check_shared_cache(fixture, blood, rust)
-        check_catalog(fixture, blood, rust)
-        for binary in filter(None, (blood, rust)):
-            check_selection(fixture, binary)
-            check_empty_search(fixture, binary)
-            check_cache(fixture, binary, "rust" if binary == rust else "blood")
-        retries = [check_retry(fixture, binary) for binary in filter(None, (blood, rust))]
-        assert retries[0] == retries[-1], retries
+        check_unicode_cache(fixture, blood)
+        check_sigma_cache(fixture, blood)
+        check_catalog(fixture, blood)
+        check_selection(fixture, blood)
+        check_empty_search(fixture, blood)
+        check_cache(fixture, blood, "blood")
+        check_retry(fixture, blood)
         print(f"Search, cache and extraction fixtures passed ({fixture.runs} CLI runs).")
 
 

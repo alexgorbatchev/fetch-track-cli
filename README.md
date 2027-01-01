@@ -23,9 +23,11 @@ Recognition sends audio-derived signatures or fingerprints to external providers
 
 # Installation
 
-Download the archive for your platform from [GitHub Releases](https://github.com/alexgorbatchev/fetch-track-cli/releases) and put the `fetch-track` executable on `PATH`. Releases cover Linux, macOS, and Windows on amd64 and arm64. Contributor build instructions are in [AGENTS.md](AGENTS.md).
+Download the archive for your platform from [GitHub Releases](https://github.com/alexgorbatchev/fetch-track-cli/releases) and put the `fetch-track` executable on `PATH`. Releases cover macOS on arm64 and Linux on x86_64.
 
-Runtime tools are yt-dlp 2024.08.01 or newer and FFmpeg/ffprobe 4.4 or newer.
+The CLI is implemented in [Blood](https://github.com/anomalyco/blood). To build it from source, install Blood 0.0.28, then run `just setup` and `just build` (outputs `bin/fetch-track`). Contributor instructions are in [AGENTS.md](AGENTS.md).
+
+Runtime tools are yt-dlp 2024.08.01 or newer and FFmpeg/ffprobe 4.4 or newer. Metadata lookup also uses curl.
 
 # Setup
 
@@ -94,10 +96,6 @@ Reserve an inherited progress descriptor for this command rather than writing to
 Self-update uses this repository's GitHub Releases. Another channel requires all three environment variables: `FETCH_TRACK_RUST_RELEASE_BASE_URL`, `FETCH_TRACK_RUST_RELEASE_OWNER`, and `FETCH_TRACK_RUST_RELEASE_REPO`. The base must use HTTPS, except HTTP on loopback. The channel must provide the release redirect and platform archives documented in [setup](skills/fetch-track/references/setup.md).
 
 Exit statuses are 0 for success, 1 for runtime failures, 2 for argument validation or a radio-edit verification result, and 130 for cancellation. Acquisition treats optional verification and metadata failures as warnings. Ctrl-C and SIGTERM cancel work. Cancelled and timed-out tools receive SIGTERM to their whole process group, so they can remove their temporary files, and SIGKILL only if part of the group is still running five seconds later.
-
-# Go Implementation
-
-Versions up to 1.12.1 were written in Go and needed a separate `tag-track` executable; recognition and tagging are now built in. The last Go revision is on the `go-legacy` branch.
 
 # License
 

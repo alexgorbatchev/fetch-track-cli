@@ -204,11 +204,6 @@ test -z "$(find "$tmp/escape" -type f -print)"
 jq -e '.status == "success" and .verification.codec == "flac" and
     .verification.bandwidth_hz == 14800 and .verification.gain_offset_db == 9.1 and
     .verification.low_quality_reasons == ["bandwidth_below_minimum"]' "$tmp/verify.json" >/dev/null
-if [ -n "${FETCH_TRACK_RUST_CLI:-}" ]; then
-    "$FETCH_TRACK_RUST_CLI" track verify --json "$FIXTURE_AUDIO" | jq -S . >"$tmp/rust-verify.json"
-    jq -S . "$tmp/verify.json" >"$tmp/blood-verify.json"
-    cmp "$tmp/rust-verify.json" "$tmp/blood-verify.json"
-fi
 
 # Paths are reported as `--out-dir` spells them, relative to the working directory.
 mkdir -p "$tmp/caller" "$tmp/alias-target/subdir"
@@ -266,13 +261,6 @@ jq -Se '.verification' "$tmp/verify-url.json" >"$tmp/url-report.json"
 jq -Se '.verification' "$tmp/verify.json" >"$tmp/file-report.json"
 cmp "$tmp/url-report.json" "$tmp/file-report.json"
 test -z "$(find "$tmp/verify-cwd" -mindepth 1 -print)"
-if [ -n "${FETCH_TRACK_RUST_CLI:-}" ]; then
-    (cd "$tmp/verify-cwd" && "$FETCH_TRACK_RUST_CLI" track verify --json "$direct") >"$tmp/rust-url.json"
-    jq -S . "$tmp/rust-url.json" >"$tmp/rust-url-sorted.json"
-    jq -S . "$tmp/verify-url.json" >"$tmp/verify-url-sorted.json"
-    cmp "$tmp/rust-url-sorted.json" "$tmp/verify-url-sorted.json"
-    test -z "$(find "$tmp/verify-cwd" -mindepth 1 -print)"
-fi
 status=0
 (cd "$tmp/verify-cwd" && FIXTURE_ESCAPE=symlink "$cli" track verify --json "$direct") \
     >"$tmp/verify-link.json" 2>"$tmp/verify-link" || status=$?

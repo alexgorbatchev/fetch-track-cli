@@ -1,40 +1,38 @@
 ---
 created_on: 2026-10-14 08:25
-last_modified: 2026-11-30 11:30
+last_modified: 2026-12-31
 status: current
 ---
 
-# fetch-track Rust development
+# fetch-track development
 
-This Git repository contains a Cargo workspace with the CLI, `crates/audio-metadata`, and `crates/cli-event-stream`. Shared dependencies outside this repository are pinned GitHub revisions. The final Go implementation is on the `go-legacy` branch.
+This Git repository contains the `fetch-track` command-line tool, implemented in Blood 0.0.28. The package definition lives at the repository root `package.blood`, with the executable entrypoint `fetch_track_cli.main` built to `bin/fetch-track`. Shared dependencies outside this repository are pinned GitHub revisions in `package.lock`.
 
 ## Development
 
-- Prepare development dependencies: `just setup`; tests also need FFmpeg and yt-dlp on `PATH`.
+- Prepare development dependencies: `just setup`. Tests also need FFmpeg, ffprobe, yt-dlp, jq, Python 3, and curl on `PATH`.
 - Build the distributable executable: `just build` (outputs `bin/fetch-track`).
 - Run locally: `just run <args>` or `just run-ai <args>`.
-- Format only this package: `just fmt`.
+- Type-check: `just typecheck` (`blood --frozen check`).
+- Lint: `just lint` (`blood --frozen lint`, zero findings).
 - Run behavioral tests: `just test`.
-- Run formatting, strict Clippy, and at least 90% line coverage: `just check`.
-- CI (`.github/workflows/ci.yml`) runs `just check` on Linux with FFmpeg and yt-dlp for pull requests and pushes to `main`.
+- Run the full check: `just check` (type-check, lint, and tests).
+- CI (`.github/workflows/ci.yml`) runs `just check` on macOS arm64 and Linux x86_64 for pull requests and pushes to `main`.
 - Keep disposable scratch under `.tmp/` and files that must outlive a session under `.state/`; use real local HTTP servers, FFmpeg-generated audio, and isolated subprocess fixtures.
-- Read CLI, documentation, and skill-writing guidance before changing their corresponding interfaces.
 
 ## Architecture
 
-- `src/cli.rs`: native Clap tree, dependency commands, dispatch and typed exit classification.
-- `src/pipeline.rs` and `src/pipeline/`: candidate workflow, yt-dlp processes, probing, download and verification.
-- The internal `crates/audio-metadata` package supplies provider resolution, native inspection, content-aware caching, image processing and atomic tag edits. Use its APIs directly rather than introducing re-export facades.
-- `src/quality.rs`: RustFFT spectrum, calibrated signal measurements and structural heuristics.
-- `audio_metadata::process::Tools` supplies bounded process output, deadlines and process-group termination with native `OsStr` arguments. The CLI builds it from `Manager::child_path`, so tools resolve to the copies dependency checks selected.
-- `src/progress.rs` owns exact domain event schemas; the internal `crates/cli-event-stream` package owns native descriptor and socket transport.
-- `src/update.rs`: the GitHub release channel, its environment override, and atomic executable replacement.
+- `main.blood` dispatches commands and owns typed exit classification; `interface.blood` builds the command tree with `cli_command_kit`.
+- `acquire.blood` and its helpers run the candidate workflow: search, selection, yt-dlp processes, download, verification, and metadata.
+- `ranking.blood` ranks candidates; `sources.blood` runs concurrent searches; `search_cache.blood` owns the content-aware search cache.
+- `quality.blood` measures spectral quality; `progress.blood` owns the domain event schemas; the `cli_event_stream` package owns descriptor and socket transport.
+- `dependencies.blood` manages yt-dlp, FFmpeg, and ffprobe; `report.blood` prints human, agent, and JSON results; `spinner.blood` draws the terminal spinner.
 
 ## Contracts
 
 - Keep root query acquisition supported. Group maintenance and verification under their subjects.
-- Preserve raw version output and exact offline `skill` pointer bytes. 
-- Update `skills/fetch-track/` in the same change as command, flag, environment, output or side-effect changes. The documentation test compares it against the live Clap tree.
+- Preserve raw version output and exact offline `skill` pointer bytes.
+- Update `skills/fetch-track/` in the same change as command, flag, environment, output or side-effect changes. The documentation test compares it against the live command tree.
 - Print returned runtime errors exactly once from `main`; use typed exit classification. Fold home paths in text output and diagnostics only; JSON results and progress events carry paths other programs can open.
 - Preserve encoded audio packets. Select native containers from the actual codec and use FFmpeg stream copy when remuxing; never hide a transcoding step.
 - Use the output directory exactly as specified, including `.`. Preserve downloaded masters if optional metadata or verification fails, and number a taken name instead of overwriting it.

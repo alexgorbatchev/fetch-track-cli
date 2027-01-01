@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Check the terminal spinner against the Rust binary.
+"""Check the terminal spinner's animated frames.
 
-usage: spinner.py <blood-binary> [rust-binary]
+usage: spinner.py <blood-binary>
 
 Stderr is a pseudo-terminal and the extractor fixture is slowed down, so several
 frames are drawn. Networking is denied where sandbox-exec exists.
@@ -9,7 +9,7 @@ frames are drawn. Networking is denied where sandbox-exec exists.
 import os, pty, re, select, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
-binaries = [os.path.abspath(p) for p in sys.argv[1:3]]
+binary = os.path.abspath(sys.argv[1])
 smoke = (Path(__file__).parent / "cli-smoke.sh").read_text()
 stub = smoke.split("<<'YT'\n", 1)[1].split("\nYT\n", 1)[0] + "\n"
 slow = stub.replace("\n", "\nsleep 0.6\n", 1)
@@ -56,16 +56,12 @@ def stderr_of(binary, argv):
 
 
 for name, (argv, silent) in CASES.items():
-    seen = []
-    for binary in binaries:
-        text = stderr_of(binary, argv)
-        frames = re.findall(r"([-\\|]) (search|download|verify|metadata)", text)
-        if silent:
-            assert not frames, (binary, name, text)
-            continue
-        assert {frame for frame, _ in frames} == {"-", "\\", "|"}, (binary, name, text)
-        # The line is erased before the run ends.
-        assert re.search(r"\x1b\[2K[\r\n]*$", text), (binary, name, text[-80:])
-        seen.append({message for _, message in frames})
-    assert len({frozenset(messages) for messages in seen}) <= 1, (name, seen)
-print(f"spinner: {len(CASES)} cases, {len(binaries)} binaries")
+    text = stderr_of(binary, argv)
+    frames = re.findall(r"([-\\|]) (search|download|verify|metadata)", text)
+    if silent:
+        assert not frames, (binary, name, text)
+        continue
+    assert {frame for frame, _ in frames} == {"-", "\\", "|"}, (binary, name, text)
+    # The line is erased before the run ends.
+    assert re.search(r"\x1b\[2K[\r\n]*$", text), (binary, name, text[-80:])
+print(f"spinner: {len(CASES)} cases")

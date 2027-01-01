@@ -1,67 +1,46 @@
-mod audio_metadata 'crates/audio-metadata/justfile'
-mod blood 'blood/justfile'
-mod cli_event_stream 'crates/cli-event-stream/justfile'
+set shell := ["sh", "-eu", "-c"]
 
 default:
     @just --list
 
 # Prepare development dependencies
 setup:
-    rustup component add clippy rustfmt llvm-tools-preview
-    command -v cargo-llvm-cov >/dev/null || cargo install --locked cargo-llvm-cov
-    cargo fetch --locked
+    blood pkg lock
 
-[private]
-_fmt:
-    cargo fmt --package fetch-track-cli
-
-[private]
-_test:
-    mkdir -p .tmp
-    cargo test --package fetch-track-cli --all-targets
-
-[private]
-_fmt-check:
-    cargo fmt --package fetch-track-cli -- --check
-
-[private]
-_lint:
-    cargo clippy --package fetch-track-cli --all-targets -- -D warnings
-
-coverage:
-    mkdir -p .tmp
-    cargo llvm-cov --package fetch-track-cli --exclude-from-report audio-metadata --exclude-from-report cli-event-stream --all-targets --fail-under-lines 90
-
-check: _fmt-check _lint _test coverage
-    just audio_metadata check
-    just cli_event_stream check
-
+# Build the distributable executable
 build:
-    cargo build --package fetch-track-cli --release --bin fetch-track
     mkdir -p bin
-    cp target/release/fetch-track bin/fetch-track
+    blood --frozen build -o bin/fetch-track
 
-run *args:
-    cargo run --package fetch-track-cli --bin fetch-track -- {{ args }}
+# Type-check the package
+typecheck:
+    blood --frozen check
 
-run-ai *args:
-    AGENT=1 cargo run --package fetch-track-cli --bin fetch-track -- {{ args }}
+# Lint the package
+lint:
+    blood --frozen lint
 
-test: _test
-    just audio_metadata test
-    just cli_event_stream test
+# Run standalone behavioral tests against the built binary
+test: build
+    bash tests/cli-smoke.sh ./bin/fetch-track
+    python3 tests/search-parity.py ./bin/fetch-track
+    python3 tests/dependency-cancellation.py ./bin/fetch-track
+    python3 tests/discovery-cancellation.py ./bin/fetch-track
+    python3 tests/post-download-cancellation.py ./bin/fetch-track
+    python3 tests/progress-cancellation.py ./bin/fetch-track
+    python3 tests/spinner.py ./bin/fetch-track
+    python3 tests/release-and-prompt-parity.py ./bin/fetch-track
 
-lint: _lint
-    just audio_metadata lint
-    just cli_event_stream lint
+# Type-check, lint, and run the behavioral tests
+check: typecheck lint test
 
-fmt: _fmt
-    just audio_metadata fmt
-    just cli_event_stream fmt
+# Run the built CLI
+run *args: build
+    ./bin/fetch-track {{ args }}
 
-fmt-check: _fmt-check
-    just audio_metadata fmt-check
-    just cli_event_stream fmt-check
+# Run the built CLI in agent mode
+run-ai *args: build
+    AGENT=1 ./bin/fetch-track {{ args }}
 
 # Remove ignored, reinstallable outputs and expired scratch files
 clean:
