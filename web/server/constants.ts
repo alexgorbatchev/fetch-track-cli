@@ -1,0 +1,14 @@
+export const DEFAULT_PORT = 3000;
+export const DEFAULT_HOSTNAME = "0.0.0.0";
+export const DEFAULT_FETCH_TRACK_BIN = "fetch-track";
+export const ADMIN_USERNAME = "admin";
+export const MAX_QUERY_LENGTH = 4096;
+export const MAX_CANDIDATE_URL_LENGTH = 4096;
+export const MAX_JSON_BODY_BYTES = 64 * 1024;
+export const MAX_QUEUED_JOBS = 10;
+export const MAX_HISTORY_JOBS = 50;
+export const DEFAULT_JOB_TIMEOUT_MS = 15 * 60 * 1000;
+export const DEFAULT_KILL_GRACE_MS = 10 * 1000;
+export const PROGRESS_FLUSH_GRACE_MS = 500;
+export const NO_STORE_CACHE_CONTROL = "no-store";
+export const STATIC_CACHE_CONTROL = "public, max-age=3600";

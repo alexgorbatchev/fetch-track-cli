@@ -1,0 +1,41 @@
+{
+  "name": "@alexgorbatchev/fetch-track-web",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.5.0",
+  "scripts": {
+    "build": "bun run build.ts",
+    "start": "bun run server/main.ts",
+    "check": "bun fmt --no-script --check && bun lint --no-script --deny-warnings && bun check --no-script && bun run ts-unused check && bun test && bun run glossary:check",
+    "screenshots": "bun glossary/refresh.ts --reuse",
+    "glossary:build": "bun glossary/build.ts",
+    "glossary:check": "bun glossary/refresh.ts --offline"
+  },
+  "dependencies": {
+    "@alexgorbatchev/shadcn": "github:alexgorbatchev/shadcn#02654ba46dee301a858010c7774f533ba9a06557",
+    "@base-ui/react": "1.10.0",
+    "@base-ui/utils": "0.6.0",
+    "@fontsource-variable/jetbrains-mono": "^6.0.0",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "lucide-react": "^1.96.0",
+    "react": "^19.3.0",
+    "react-dom": "^19.3.0",
+    "tailwind-merge": "^3.7.3",
+    "tw-animate-css": "^1.5.0",
+    "usehooks-ts": "^3.1.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@alexgorbatchev/typescript-ai-policy": "github:alexgorbatchev/typescript-ai-policy#c89246c09538b25e177d9184fa3a92d932f66615",
+    "@storybook/react": "11.1.0",
+    "@types/bun": "^1.3.0",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.2.3",
+    "bun-plugin-tailwind": "^0.1.2",
+    "playwright": "1.66.1",
+    "storybook": "^11.1.0",
+    "tailwindcss": "^4.1.0",
+    "ts-unused": "github:alexgorbatchev/ts-unused#9b2bb29d2ab3f9e354f13c7186b76ae0321e740c"
+  }
+}
