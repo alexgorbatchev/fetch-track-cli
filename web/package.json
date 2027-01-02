@@ -12,7 +12,7 @@
     "glossary:check": "bun glossary/refresh.ts --offline"
   },
   "dependencies": {
-    "@alexgorbatchev/shadcn": "github:alexgorbatchev/shadcn#02654ba46dee301a858010c7774f533ba9a06557",
+    "@alexgorbatchev/shadcn": "github:alexgorbatchev/shadcn#310f800ade9e6b34ec8a7105c27ef92034e61d1c",
     "@base-ui/react": "1.10.0",
     "@base-ui/utils": "0.6.0",
     "@fontsource-variable/jetbrains-mono": "^6.0.0",

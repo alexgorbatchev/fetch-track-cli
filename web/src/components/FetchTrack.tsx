@@ -3,6 +3,7 @@ import {
   Button,
   Checkbox,
   CopyButton,
+  DashboardLayout,
   Input,
   Label,
   Popover,
@@ -94,9 +95,12 @@ function TrackOptions({ options, bandwidth, onChange, onBandwidthChange }: ITrac
       <h2 id="options-heading" className="text-base font-semibold">
         Download options
       </h2>
-      <div className="mt-3 grid gap-x-4 sm:grid-cols-2">
+      <div className="mt-3 grid sm:grid-cols-2">
         {TOGGLES.map(({ key, label, detail, invert }) => (
-          <div key={key} className="flex min-w-0 items-start justify-between gap-3 border-b border-border py-3">
+          <div
+            key={key}
+            className="flex min-w-0 items-start justify-between gap-3 border-b border-solid border-border py-3 sm:odd:pe-2 sm:even:ps-2"
+          >
             <div className="flex-1">
               <Label htmlFor={key}>
                 <span className="block w-full cursor-pointer">
@@ -362,12 +366,65 @@ export function FetchTrack(): ReactElement {
       </header>
 
       <main className="mx-auto max-w-6xl px-4 pb-12 pt-9 sm:px-8 sm:pt-12">
-        <div className="mb-7">
-          <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">Download a track</h1>
-          <p className="mt-2 text-sm text-muted-foreground">Search by artist and title or paste a direct track link.</p>
-        </div>
-
-        <div className="grid grid-cols-1 items-start lg:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)] lg:gap-x-3">
+        <DashboardLayout
+          variant="split"
+          header={
+            <div>
+              <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">Download a track</h1>
+              <p className="mt-2 text-sm text-muted-foreground">
+                Search by artist and title or paste a direct track link.
+              </p>
+            </div>
+          }
+          sidebar={
+            <aside className="grid grid-cols-1 content-start gap-5" aria-label="Destination and activity">
+              <section className="track-panel flex gap-2 border-b-0 py-5" aria-labelledby="destination-heading">
+                <span className="grid size-6 shrink-0 place-items-center text-primary">
+                  <FolderOpen size={18} aria-hidden="true" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <h2 id="destination-heading" className="text-base font-semibold">
+                    Download destination
+                  </h2>
+                  {outputDirectory ? (
+                    <Popover>
+                      <PopoverTrigger
+                        render={<Button variant="plain" size="inline" align="start" fullWidth />}
+                        aria-label={`Show full download path ${outputDirectory}`}
+                      >
+                        <span dir="rtl" className="min-w-0 truncate text-left font-mono text-xs text-muted-foreground">
+                          <bdi dir="ltr">{outputDirectory}</bdi>
+                        </span>
+                        <ChevronDown aria-hidden="true" data-icon="inline-end" />
+                      </PopoverTrigger>
+                      <PopoverContent align="start">
+                        <PopoverTitle>Download path</PopoverTitle>
+                        <PopoverDescription>
+                          <code className="select-all [overflow-wrap:anywhere]">{outputDirectory}</code>
+                        </PopoverDescription>
+                        <CopyButton label="Copy path" value={outputDirectory} variant="outline" />
+                      </PopoverContent>
+                    </Popover>
+                  ) : (
+                    <p className="mt-1 text-xs text-muted-foreground">{configError || "Loading…"}</p>
+                  )}
+                </div>
+              </section>
+              {hasPollError && (
+                <p role="status" className="text-sm text-muted-foreground">
+                  Could not refresh job status. Retrying…
+                </p>
+              )}
+              <TrackActivity
+                entries={activity}
+                isSubmitting={isSubmitting}
+                onChoose={(request, candidateUrl) => {
+                  void start({ ...request, action: "download", candidateUrl });
+                }}
+              />
+            </aside>
+          }
+        >
           <form
             className="track-panel border-b-0 lg:border-b"
             onSubmit={(event) => {
@@ -448,57 +505,7 @@ export function FetchTrack(): ReactElement {
               </p>
             )}
           </form>
-
-          <aside
-            className="grid grid-cols-1 content-start gap-5 lg:self-stretch lg:border-l lg:border-border lg:pl-3"
-            aria-label="Destination and activity"
-          >
-            <section className="track-panel flex gap-2 border-b-0 py-5" aria-labelledby="destination-heading">
-              <span className="grid size-6 shrink-0 place-items-center text-primary">
-                <FolderOpen size={18} aria-hidden="true" />
-              </span>
-              <div className="min-w-0 flex-1">
-                <h2 id="destination-heading" className="text-base font-semibold">
-                  Download destination
-                </h2>
-                {outputDirectory ? (
-                  <Popover>
-                    <PopoverTrigger
-                      render={<Button variant="plain" size="inline" align="start" fullWidth />}
-                      aria-label={`Show full download path ${outputDirectory}`}
-                    >
-                      <span dir="rtl" className="min-w-0 truncate text-left font-mono text-xs text-muted-foreground">
-                        <bdi dir="ltr">{outputDirectory}</bdi>
-                      </span>
-                      <ChevronDown aria-hidden="true" data-icon="inline-end" />
-                    </PopoverTrigger>
-                    <PopoverContent align="start">
-                      <PopoverTitle>Download path</PopoverTitle>
-                      <PopoverDescription>
-                        <code className="select-all [overflow-wrap:anywhere]">{outputDirectory}</code>
-                      </PopoverDescription>
-                      <CopyButton label="Copy path" value={outputDirectory} variant="outline" />
-                    </PopoverContent>
-                  </Popover>
-                ) : (
-                  <p className="mt-1 text-xs text-muted-foreground">{configError || "Loading…"}</p>
-                )}
-              </div>
-            </section>
-            {hasPollError && (
-              <p role="status" className="text-sm text-muted-foreground">
-                Could not refresh job status. Retrying…
-              </p>
-            )}
-            <TrackActivity
-              entries={activity}
-              isSubmitting={isSubmitting}
-              onChoose={(request, candidateUrl) => {
-                void start({ ...request, action: "download", candidateUrl });
-              }}
-            />
-          </aside>
-        </div>
+        </DashboardLayout>
       </main>
     </div>
   );
