@@ -1,7 +1,6 @@
 export const DEFAULT_PORT = 3000;
-export const DEFAULT_HOSTNAME = "0.0.0.0";
+export const DEFAULT_HOSTNAME = "127.0.0.1";
 export const DEFAULT_FETCH_TRACK_BIN = "fetch-track";
-export const ADMIN_USERNAME = "admin";
 export const MAX_QUERY_LENGTH = 4096;
 export const MAX_CANDIDATE_URL_LENGTH = 4096;
 export const MAX_JSON_BODY_BYTES = 64 * 1024;

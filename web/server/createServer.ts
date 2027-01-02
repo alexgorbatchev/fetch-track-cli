@@ -1,6 +1,5 @@
 import type { Server } from "bun";
-import { DEFAULT_HOSTNAME, MAX_JSON_BODY_BYTES, NO_STORE_CACHE_CONTROL } from "./constants.ts";
-import { createAuthenticator } from "./createAuthenticator.ts";
+import { MAX_JSON_BODY_BYTES, NO_STORE_CACHE_CONTROL } from "./constants.ts";
 import { createRequestGuard } from "./createRequestGuard.ts";
 import { createStaticHandler } from "./createStaticHandler.ts";
 import { parseJobRequest } from "./parseJobRequest.ts";
@@ -63,20 +62,7 @@ async function readJsonBody(request: Request): Promise<JsonBodyResult> {
   }
 }
 
-function isLoopbackAddress(address: string): boolean {
-  const normalized = address.toLowerCase();
-  return normalized === "::1" || normalized.startsWith("127.") || normalized.startsWith("::ffff:127.");
-}
-
-function isLoopbackRequest(request: Request, server: Server<undefined>): boolean {
-  const address = server.requestIP(request);
-  return address !== null && isLoopbackAddress(address.address);
-}
-
 export function createServer(options: ICreateServerOptions): Server<undefined> {
-  const hostname = options.hostname ?? (options.config.password ? DEFAULT_HOSTNAME : "127.0.0.1");
-  const port = options.port ?? options.config.port;
-  const authenticator = createAuthenticator(options.config.password);
   const guard = createRequestGuard();
   const serveStatic = createStaticHandler(options.distDirectory);
   const onError =
@@ -87,22 +73,16 @@ export function createServer(options: ICreateServerOptions): Server<undefined> {
     });
 
   return Bun.serve({
-    hostname,
-    port,
+    hostname: options.config.hostname,
+    port: options.config.port,
     maxRequestBodySize: MAX_JSON_BODY_BYTES,
-    async fetch(request: Request, server: Server<undefined>): Promise<Response> {
+    async fetch(request: Request): Promise<Response> {
       try {
         const pathname = new URL(request.url).pathname;
         if (pathname === "/healthz") {
-          if (!isLoopbackRequest(request, server)) {
-            const rejection = authenticator.rejectUnauthorized(request);
-            if (rejection !== null) return rejection;
-          }
           if (request.method !== "GET") return methodNotAllowed("GET");
           return jsonResponse({ status: "ok" });
         }
-        const rejection = authenticator.rejectUnauthorized(request);
-        if (rejection !== null) return rejection;
         if (pathname === "/api/config") {
           if (request.method !== "GET") return methodNotAllowed("GET");
           return jsonResponse({ outputDirectory: options.config.outputDirectory });

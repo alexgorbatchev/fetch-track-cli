@@ -15,7 +15,6 @@ export type CliFixtureJson = string;
 
 export interface ITestHarnessOptions {
   script: string;
-  password?: string;
   jobTimeoutMs?: number;
   killGraceMs?: number;
   distDirectory?: string;
@@ -57,8 +56,8 @@ export async function createTestHarness(options: ITestHarnessOptions): Promise<I
   const config: IWebConfig = {
     outputDirectory,
     fetchTrackBin,
-    port: 0,
-    password: options.password,
+    hostname: options.hostname ?? "127.0.0.1",
+    port: options.port ?? 0,
   };
   const jobs = createJobManager({
     outputDirectory,
@@ -70,8 +69,6 @@ export async function createTestHarness(options: ITestHarnessOptions): Promise<I
     config,
     jobs,
     distDirectory: options.distDirectory ?? join(directory, "dist"),
-    hostname: options.hostname ?? "127.0.0.1",
-    port: options.port ?? 0,
     onError: () => undefined,
   });
   onTestFinished(async () => {
@@ -111,8 +108,8 @@ function isJobState(value: unknown): value is IJobState {
   );
 }
 
-export async function getJob(baseUrl: string, id: string, headers: HeadersInit = {}): Promise<IJobState> {
-  const response = await fetch(new URL(`/api/jobs/${id}`, baseUrl), { headers });
+export async function getJob(baseUrl: string, id: string): Promise<IJobState> {
+  const response = await fetch(new URL(`/api/jobs/${id}`, baseUrl));
   const body: unknown = await response.json();
   if (!isJobState(body)) throw new Error("Unexpected job response");
   return body;
@@ -124,23 +121,14 @@ export async function readAcceptedJobId(response: Response): Promise<string> {
   return body.id;
 }
 
-export async function waitForJobTerminal(
-  baseUrl: string,
-  id: string,
-  headers: HeadersInit = {},
-  timeoutMs = 5000,
-): Promise<IJobState> {
-  const deadline = Date.now() + timeoutMs;
+export async function waitForJobTerminal(baseUrl: string, id: string): Promise<IJobState> {
+  const deadline = Date.now() + 5000;
   while (Date.now() < deadline) {
-    const job = await getJob(baseUrl, id, headers);
+    const job = await getJob(baseUrl, id);
     if (job.status === "completed" || job.status === "failed") return job;
     await Bun.sleep(10);
   }
   throw new Error(`Timed out waiting for job ${id}`);
-}
-
-export function basicAuthHeader(username: string, password: string): string {
-  return `Basic ${Buffer.from(`${username}:${password}`, "utf8").toString("base64")}`;
 }
 
 export function captureThrownMessage(action: ThrowingAction): string {
@@ -150,10 +138,4 @@ export function captureThrownMessage(action: ThrowingAction): string {
     return error instanceof Error ? error.message : String(error);
   }
   return "";
-}
-
-export function requestWithAuthorization(url: string, authorization?: string): Request {
-  const headers = new Headers();
-  if (authorization !== undefined) headers.set("authorization", authorization);
-  return new Request(url, { headers });
 }

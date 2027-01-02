@@ -9,7 +9,7 @@ import {
   fixture_downloadScript,
   fixture_failureScript,
 } from "./fixtures";
-import { basicAuthHeader, createTestHarness, postJob, readAcceptedJobId, waitForJobTerminal } from "./helpers.ts";
+import { createTestHarness, postJob, readAcceptedJobId, waitForJobTerminal } from "./helpers.ts";
 
 async function createDistIndex(directory: string, contents: string): Promise<void> {
   const distDirectory = join(directory, "dist");
@@ -18,12 +18,14 @@ async function createDistIndex(directory: string, contents: string): Promise<voi
 }
 
 describe("createServer", () => {
-  test("serves configuration and health without CORS headers", async () => {
-    const harness = await createTestHarness({ script: fixture_downloadScript });
+  test("serves configuration, health and the dashboard through the proxy listener", async () => {
+    const harness = await createTestHarness({ script: fixture_downloadScript, hostname: "0.0.0.0" });
+    expect(harness.server.hostname).toBe("0.0.0.0");
     await createDistIndex(harness.directory, "<!doctype html><title>Fetch Track Fixture</title>");
 
     const configResponse = await fetch(new URL("/api/config", harness.baseUrl));
     expect(configResponse.status).toBe(200);
+    expect(configResponse.headers.get("www-authenticate")).toBeNull();
     expect(configResponse.headers.get("access-control-allow-origin")).toBeNull();
     expect(configResponse.headers.get("cache-control")).toBe("no-store");
     expect(await configResponse.json()).toEqual({ outputDirectory: harness.outputDirectory });
@@ -34,6 +36,7 @@ describe("createServer", () => {
 
     const indexResponse = await fetch(new URL("/", harness.baseUrl));
     expect(indexResponse.status).toBe(200);
+    expect(indexResponse.headers.get("www-authenticate")).toBeNull();
     expect(await indexResponse.text()).toBe("<!doctype html><title>Fetch Track Fixture</title>");
 
     const missingResponse = await fetch(new URL("/api/unknown", harness.baseUrl));
@@ -123,41 +126,5 @@ describe("createServer", () => {
     const wrongMethod = await fetch(new URL("/api/jobs", harness.baseUrl));
     expect(wrongMethod.status).toBe(405);
     expect(wrongMethod.headers.get("allow")).toBe("POST");
-  });
-
-  test("requires basic authentication on every public route when configured", async () => {
-    const harness = await createTestHarness({ script: fixture_candidatesScript, password: "s3cret:value" });
-    await createDistIndex(harness.directory, "<!doctype html><title>Protected</title>");
-    const authorization = basicAuthHeader("admin", "s3cret:value");
-
-    const unauthorizedConfig = await fetch(new URL("/api/config", harness.baseUrl));
-    expect(unauthorizedConfig.status).toBe(401);
-    expect(unauthorizedConfig.headers.get("www-authenticate")).toBe('Basic realm="fetch-track", charset="UTF-8"');
-    expect(await unauthorizedConfig.json()).toEqual({ error: "Authentication required" });
-
-    const unauthorizedIndex = await fetch(new URL("/", harness.baseUrl));
-    expect(unauthorizedIndex.status).toBe(401);
-
-    const authorizedConfig = await fetch(new URL("/api/config", harness.baseUrl), {
-      headers: { authorization },
-    });
-    expect(authorizedConfig.status).toBe(200);
-    expect(await authorizedConfig.json()).toEqual({ outputDirectory: harness.outputDirectory });
-
-    const authorizedIndex = await fetch(new URL("/", harness.baseUrl), { headers: { authorization } });
-    expect(authorizedIndex.status).toBe(200);
-    expect(await authorizedIndex.text()).toBe("<!doctype html><title>Protected</title>");
-
-    const unauthorizedPost = await postJob(harness.baseUrl, factory_jobRequest("candidates"));
-    expect(unauthorizedPost.status).toBe(401);
-
-    const authorizedPost = await postJob(harness.baseUrl, factory_jobRequest("candidates"), { authorization });
-    expect(authorizedPost.status).toBe(202);
-    const id = await readAcceptedJobId(authorizedPost);
-    const completed = await waitForJobTerminal(harness.baseUrl, id, { authorization });
-    expect(completed.status).toBe("completed");
-
-    const localHealth = await fetch(new URL("/healthz", harness.baseUrl));
-    expect(localHealth.status).toBe(200);
   });
 });

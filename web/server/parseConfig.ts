@@ -1,15 +1,10 @@
 import { isAbsolute, resolve } from "node:path";
 import { z } from "zod";
-import { DEFAULT_FETCH_TRACK_BIN, DEFAULT_PORT } from "./constants.ts";
+import { DEFAULT_FETCH_TRACK_BIN, DEFAULT_HOSTNAME, DEFAULT_PORT } from "./constants.ts";
 import type { IWebConfig } from "./types.ts";
 
 function blankToUndefined(value: unknown): unknown {
   if (typeof value === "string" && value.trim() === "") return undefined;
-  return value;
-}
-
-function blankPasswordToUndefined(value: unknown): unknown {
-  if (value === "") return undefined;
   return value;
 }
 
@@ -40,7 +35,14 @@ const envSchema = z.object({
       .default(DEFAULT_FETCH_TRACK_BIN),
   ),
   PORT: portSchema,
-  FETCH_TRACK_WEB_PASSWORD: z.preprocess(blankPasswordToUndefined, z.string().optional()),
+  FETCH_TRACK_WEB_HOST: z.preprocess(
+    blankToUndefined,
+    z
+      .string()
+      .trim()
+      .refine((value) => !value.includes("\0"), "FETCH_TRACK_WEB_HOST must not contain NUL")
+      .default(DEFAULT_HOSTNAME),
+  ),
 });
 
 export function parseConfig(env: Record<string, string | undefined>): IWebConfig {
@@ -54,7 +56,7 @@ export function parseConfig(env: Record<string, string | undefined>): IWebConfig
   return {
     outputDirectory: parsed.data.FETCH_TRACK_OUTPUT_DIR,
     fetchTrackBin: parsed.data.FETCH_TRACK_BIN,
+    hostname: parsed.data.FETCH_TRACK_WEB_HOST,
     port: parsed.data.PORT,
-    password: parsed.data.FETCH_TRACK_WEB_PASSWORD,
   };
 }

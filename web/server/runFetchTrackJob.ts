@@ -214,7 +214,6 @@ export async function runFetchTrackJob(options: IRunFetchTrackJobOptions): Promi
     shouldUseProgressFd,
   });
   const env: Record<string, string | undefined> = { ...process.env, AGENT: "1" };
-  delete env.FETCH_TRACK_WEB_PASSWORD;
   try {
     const child = shouldUseProgressFd
       ? Bun.spawn({

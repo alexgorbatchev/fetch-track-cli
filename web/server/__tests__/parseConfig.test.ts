@@ -12,23 +12,23 @@ describe("parseConfig", () => {
       outputDirectory: resolve(mountedMusicDirectory),
       fetchTrackBin: "fetch-track",
       port: 3000,
-      password: undefined,
+      hostname: "127.0.0.1",
     });
   });
 
-  test("parses explicit configuration and keeps the password verbatim", () => {
+  test("parses an explicit bind address and port", () => {
     expect(
       parseConfig({
         FETCH_TRACK_OUTPUT_DIR: "/mounted/music/../music",
         FETCH_TRACK_BIN: " /usr/local/bin/fetch-track-next ",
         PORT: "8080",
-        FETCH_TRACK_WEB_PASSWORD: " secret ",
+        FETCH_TRACK_WEB_HOST: " 0.0.0.0 ",
       }),
     ).toEqual({
       outputDirectory: "/mounted/music",
       fetchTrackBin: "/usr/local/bin/fetch-track-next",
       port: 8080,
-      password: " secret ",
+      hostname: "0.0.0.0",
     });
   });
 
@@ -37,13 +37,13 @@ describe("parseConfig", () => {
       parseConfig({
         FETCH_TRACK_OUTPUT_DIR: "/music",
         FETCH_TRACK_BIN: " ",
-        FETCH_TRACK_WEB_PASSWORD: "",
+        FETCH_TRACK_WEB_HOST: " ",
       }),
     ).toEqual({
       outputDirectory: "/music",
       fetchTrackBin: "fetch-track",
       port: 3000,
-      password: undefined,
+      hostname: "127.0.0.1",
     });
   });
 

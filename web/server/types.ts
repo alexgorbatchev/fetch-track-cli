@@ -9,8 +9,8 @@ export type JsRuntime = "auto" | "deno" | "node" | "bun" | "quickjs" | "none";
 export interface IWebConfig {
   outputDirectory: string;
   fetchTrackBin: string;
+  hostname: string;
   port: number;
-  password: string | undefined;
 }
 
 export interface IJobRequest {
@@ -117,17 +117,11 @@ export interface ICreateServerOptions {
   config: IWebConfig;
   jobs: IJobManager;
   distDirectory: string;
-  hostname?: string;
-  port?: number;
   onError?: (message: string, error: unknown) => void;
 }
 
 export interface IRequestGuard {
   rejectMutation(request: Request): Response | null;
-}
-
-export interface IAuthenticator {
-  rejectUnauthorized(request: Request): Response | null;
 }
 
 export type StaticFileHandler = (request: Request) => Promise<Response | null>;
