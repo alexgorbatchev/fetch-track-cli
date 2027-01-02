@@ -71,7 +71,7 @@ var screens = [
         "x": 791,
         "y": 311,
         "width": 393,
-        "height": 204
+        "height": 207
       }
     ]
   }
