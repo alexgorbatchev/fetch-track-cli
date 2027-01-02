@@ -75,7 +75,9 @@ jobs:
         run: brew install ffmpeg
 
       - name: Build optimized binary
-        run: just build
+        run: |
+          just setup
+          just build
 
       - name: Smoke test and package
         run: |

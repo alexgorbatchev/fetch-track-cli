@@ -64,4 +64,6 @@ jobs:
         run: brew install ffmpeg
 
       - name: Check
-        run: just check
+        run: |
+          just setup
+          just check

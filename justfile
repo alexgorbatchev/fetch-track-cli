@@ -5,7 +5,7 @@ default:
 
 # Prepare development dependencies
 setup:
-    blood pkg lock
+    blood pkg fetch
 
 # Build the distributable executable
 build:
