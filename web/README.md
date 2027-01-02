@@ -19,7 +19,7 @@ Open [localhost:3000](http://127.0.0.1:3000). Enter an artist and track name or 
 
 The repository root contains the Compose definition for the Linux x86-64 image. Set `FETCH_TRACK_WEB_PASSWORD` as a runtime secret for the `admin` login. The `MUSIC_ASSISTANT_MUSIC_DIR` variable selects the existing host directory mounted at `/music`. It defaults to `/mnt/truenas/music`. The directory must be writable by container UID 1000.
 
-In Coolify, assign the `fetch-track` Compose service an HTTPS domain targeting port 3000. Set `FETCH_TRACK_PROXY_MIDDLEWARES` to any shared Traefik middleware the route should use. Compose leaves the port unpublished for reverse-proxy access. For local testing, add a loopback port mapping in a Compose override.
+In Coolify, assign the `fetch-track` Compose service an HTTPS domain targeting port 3000. To use a shared Traefik middleware, set `FETCH_TRACK_PROXY_MIDDLEWARES` and disable container label escaping for this app so Compose can expand the variable. Compose leaves the port unpublished for reverse-proxy access. For local testing, add a loopback port mapping in a Compose override.
 
 ## Configuration
 
