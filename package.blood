@@ -1,7 +1,7 @@
 Package {
     name: "fetch_track_cli"
     version: "1.13.1"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     entry: "fetch_track_cli.main"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     ffi: Ffi {}
@@ -27,6 +27,7 @@ Package {
             name: "audio_metadata"
             source: .Git { url: "https://github.com/alexgorbatchev/audio-metadata-blood.git", rev: "a02cb64bca4758f279c8e288181dd8f72e187c66" }
             caps: [.Clock, .Env, .Fs, .Process, .Random]
+            allow_ffi: true
         }
     ]
     grants: [

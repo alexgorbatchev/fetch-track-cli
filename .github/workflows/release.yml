@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  BLOOD_VERSION: 0.0.28
+  BLOOD_VERSION: 0.0.30
 
 jobs:
   verify:

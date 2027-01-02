@@ -6,7 +6,7 @@ status: current
 
 # fetch-track development
 
-This Git repository contains the `fetch-track` command-line tool, implemented in Blood 0.0.28. The package definition lives at the repository root `package.blood`, with the executable entrypoint `fetch_track_cli.main` built to `bin/fetch-track`. Shared dependencies outside this repository are pinned GitHub revisions in `package.lock`.
+This Git repository contains the `fetch-track` command-line tool, implemented in Blood 0.0.30. The package definition lives at the repository root `package.blood`, with the executable entrypoint `fetch_track_cli.main` built to `bin/fetch-track`. Shared dependencies outside this repository are pinned GitHub revisions in `package.lock`.
 
 ## Development
 

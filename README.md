@@ -25,7 +25,7 @@ Recognition sends audio-derived signatures or fingerprints to external providers
 
 Download the archive for your platform from [GitHub Releases](https://github.com/alexgorbatchev/fetch-track-cli/releases) and put the `fetch-track` executable on `PATH`. Releases cover macOS on arm64 and Linux on x86_64.
 
-The CLI is implemented in [Blood](https://github.com/anomalyco/blood). To build it from source, install Blood 0.0.28, then run `just setup` and `just build` (outputs `bin/fetch-track`). Contributor instructions are in [AGENTS.md](AGENTS.md).
+The CLI is implemented in [Blood](https://github.com/anomalyco/blood). To build it from source, install Blood 0.0.30, then run `just setup` and `just build` (outputs `bin/fetch-track`). Contributor instructions are in [AGENTS.md](AGENTS.md).
 
 Runtime tools are yt-dlp 2024.08.01 or newer and FFmpeg/ffprobe 4.4 or newer. Metadata lookup also uses curl.
 
