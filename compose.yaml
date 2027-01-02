@@ -1,0 +1,15 @@
+services:
+  fetch-track:
+    build: .
+    restart: unless-stopped
+    init: true
+    environment:
+      FETCH_TRACK_WEB_PASSWORD: ${FETCH_TRACK_WEB_PASSWORD:?FETCH_TRACK_WEB_PASSWORD is required}
+    volumes:
+      - type: bind
+        source: ${MUSIC_ASSISTANT_MUSIC_DIR:-/mnt/truenas/music}
+        target: /music
+        bind:
+          create_host_path: false
+    labels:
+      coolify.traefik.middlewares: ${FETCH_TRACK_PROXY_MIDDLEWARES:-}

@@ -15,6 +15,12 @@ FETCH_TRACK_OUTPUT_DIR="$PWD/music" bun run start
 
 Open [localhost:3000](http://127.0.0.1:3000). Enter an artist and track name or a direct URL. **Find versions** returns ranked matches you can select individually. **Download track** picks a match automatically or downloads the direct URL. YouTube video links with playlist parameters download one video. Playlist-only URLs are unsupported.
 
+## Docker deployment
+
+The repository root contains the Compose definition for the Linux x86-64 image. Set `FETCH_TRACK_WEB_PASSWORD` as a runtime secret for the `admin` login. The `MUSIC_ASSISTANT_MUSIC_DIR` variable selects the existing host directory mounted at `/music`. It defaults to `/mnt/truenas/music`. The directory must be writable by container UID 1000.
+
+In Coolify, assign the `fetch-track` Compose service an HTTPS domain targeting port 3000. Set `FETCH_TRACK_PROXY_MIDDLEWARES` to any shared Traefik middleware the route should use. Compose leaves the port unpublished for reverse-proxy access. For local testing, add a loopback port mapping in a Compose override.
+
 ## Configuration
 
 | Environment variable       | Behavior                                                                                                                                                                                                              |
