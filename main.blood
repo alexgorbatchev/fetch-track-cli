@@ -279,8 +279,22 @@ priv fn choose(candidates: Vec<Candidate>, preferred: u64, cancel: std.tasks.Can
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, std.tasks.PoolTasks, cli_event_stream.DescriptorSys, cli_deps.SelfSys } {
-        entry()
+    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys } {
+        // Open the signal watcher on the main thread before the worker pool exists. On
+        // Linux watched signals are blocked per-thread via sigprocmask and read from a
+        // non-blocking signalfd, so opening here makes every worker thread inherit the
+        // blocked mask and lets the per-operation watchers read SIGINT/SIGTERM instead of
+        // the process dying with the signal. On macOS this is a harmless extra watcher.
+        let guard = try { std.sys.Signals.open([.Int, .Term])? } catch {
+            std.sys.IoError { kind, .. } => {
+                let _ = std.sys.Stdio.eprintln("Could not watch for termination signals: ${kind.message()}")
+                return 1u8
+            },
+        }
+        defer close_signals(move guard)
+        provide { std.tasks.PoolTasks, cli_event_stream.DescriptorSys, cli_deps.SelfSys } {
+            entry()
+        }
     }
 }
 
