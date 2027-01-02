@@ -84,11 +84,11 @@ interface ITrackOptionsProps {
 
 function TrackOptions({ options, bandwidth, onChange, onBandwidthChange }: ITrackOptionsProps): ReactElement {
   return (
-    <section className="border-t border-border px-5 py-5 sm:px-6" aria-labelledby="options-heading">
+    <section className="border-t border-border px-3 py-5" aria-labelledby="options-heading">
       <h2 id="options-heading" className="text-base font-semibold">
         Download options
       </h2>
-      <div className="mt-3 grid gap-x-6 sm:grid-cols-2">
+      <div className="mt-3 grid gap-x-4 sm:grid-cols-2">
         {TOGGLES.map(({ key, label, detail, invert }) => (
           <div key={key} className="flex min-w-0 items-center justify-between gap-3 border-b border-border py-3">
             <div className="flex-1">
@@ -160,14 +160,14 @@ function formatDuration(seconds: number): string {
 function TrackActivity({ entries, isSubmitting, onChoose }: ITrackActivityProps): ReactElement {
   return (
     <section className="track-panel" aria-labelledby="activity-heading">
-      <div className="flex items-center gap-2 border-b border-border px-5 py-4">
+      <div className="flex items-center gap-2 border-b border-border px-3 py-4">
         <Activity size={17} aria-hidden="true" />
         <h2 id="activity-heading" tabIndex={-1} className="text-base font-semibold">
           Activity
         </h2>
       </div>
       {entries.length === 0 && (
-        <div className="px-5 py-9 text-center">
+        <div className="px-3 py-9 text-center">
           <div className="flex justify-center text-muted-foreground">
             <ListMusic size={26} aria-hidden="true" />
           </div>
@@ -177,7 +177,7 @@ function TrackActivity({ entries, isSubmitting, onChoose }: ITrackActivityProps)
       )}
       <ul className="divide-y divide-border">
         {entries.map(({ request, job }) => (
-          <li key={job.id} className="space-y-3 p-5">
+          <li key={job.id} className="space-y-3 px-3 py-5">
             <div className="flex items-start justify-between gap-3">
               <p className="min-w-0 break-words text-sm font-semibold">{request.query}</p>
               {job.status !== "completed" && (
@@ -359,15 +359,15 @@ export function FetchTrack(): ReactElement {
           <p className="mt-2 text-sm text-muted-foreground">Search by artist and title or paste a direct track link.</p>
         </div>
 
-        <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)]">
+        <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)] lg:gap-x-3">
           <form
-            className="track-panel"
+            className="track-panel border-b-0 lg:border-b"
             onSubmit={(event) => {
               event.preventDefault();
               submit("download");
             }}
           >
-            <div className="space-y-5 px-5 py-6 sm:px-6">
+            <div className="space-y-5 px-3 py-6">
               <div className="space-y-2">
                 <Label htmlFor="query">Track or URL</Label>
                 <Input
@@ -412,7 +412,7 @@ export function FetchTrack(): ReactElement {
                 )}
               </fieldset>
             </div>
-            <div className="flex flex-wrap gap-2 border-t border-border px-5 py-4 sm:px-6">
+            <div className="flex flex-wrap gap-2 border-t border-border px-3 py-4">
               <Button type="submit" density="touch" disabled={!canSubmit}>
                 <Download aria-hidden="true" data-icon="inline-start" />
                 Download track
@@ -435,14 +435,17 @@ export function FetchTrack(): ReactElement {
               onBandwidthChange={setBandwidth}
             />
             {errorMessage && (
-              <p role="alert" className="border-t border-border px-5 py-3 text-sm text-destructive sm:px-6">
+              <p role="alert" className="border-t border-border px-3 py-3 text-sm text-destructive">
                 {errorMessage}
               </p>
             )}
           </form>
 
-          <aside className="grid gap-5" aria-label="Destination and activity">
-            <section className="track-panel flex gap-4 p-5" aria-labelledby="destination-heading">
+          <aside
+            className="grid content-start gap-5 lg:self-stretch lg:border-l lg:border-border lg:pl-3"
+            aria-label="Destination and activity"
+          >
+            <section className="track-panel flex gap-3 border-b-0 px-3 py-5" aria-labelledby="destination-heading">
               <span className="grid size-9 shrink-0 place-items-center border border-border text-primary">
                 <FolderOpen size={18} aria-hidden="true" />
               </span>

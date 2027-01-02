@@ -11,7 +11,7 @@
 
 @layer components {
   .track-panel {
-    border: 1px solid var(--border);
+    border-block: 1px solid var(--border);
     background: var(--card);
   }
 

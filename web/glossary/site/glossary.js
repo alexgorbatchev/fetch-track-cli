@@ -45,30 +45,30 @@ var screens = [
     "parts": [
       {
         "code": "P01",
-        "x": 97,
+        "x": 96,
         "y": 207,
-        "width": 663,
+        "width": 670,
         "height": 195
       },
       {
         "code": "P02",
-        "x": 97,
+        "x": 96,
         "y": 473,
-        "width": 663,
+        "width": 670,
         "height": 336
       },
       {
         "code": "P03",
-        "x": 781,
+        "x": 791,
         "y": 206,
-        "width": 403,
-        "height": 82
+        "width": 393,
+        "height": 81
       },
       {
         "code": "P04",
-        "x": 781,
-        "y": 308,
-        "width": 403,
+        "x": 791,
+        "y": 307,
+        "width": 393,
         "height": 204
       }
     ]
