@@ -2,8 +2,14 @@ import {
   Badge,
   Button,
   Checkbox,
+  CopyButton,
   Input,
   Label,
+  Popover,
+  PopoverContent,
+  PopoverDescription,
+  PopoverTitle,
+  PopoverTrigger,
   Progress,
   Select,
   SelectContent,
@@ -13,8 +19,8 @@ import {
   Switch,
   ThemeToggle,
 } from "@alexgorbatchev/shadcn";
-import { Activity, AudioWaveform, Download, FolderOpen, ListMusic, Search } from "lucide-react";
-import { Fragment, useEffect, useState, type ReactElement } from "react";
+import { Activity, AudioWaveform, ChevronDown, Download, FolderOpen, ListMusic, Search } from "lucide-react";
+import { useEffect, useState, type ReactElement } from "react";
 import { loadJob, loadOutputDirectory, submitJob, type IJobRequest, type IOptions, type Job } from "../api";
 
 const SOURCES = [
@@ -359,7 +365,7 @@ export function FetchTrack(): ReactElement {
           <p className="mt-2 text-sm text-muted-foreground">Search by artist and title or paste a direct track link.</p>
         </div>
 
-        <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)] lg:gap-x-3">
+        <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)] lg:gap-x-3">
           <form
             className="track-panel border-b-0 lg:border-b"
             onSubmit={(event) => {
@@ -442,27 +448,39 @@ export function FetchTrack(): ReactElement {
           </form>
 
           <aside
-            className="grid content-start gap-5 lg:self-stretch lg:border-l lg:border-border lg:pl-3"
+            className="grid grid-cols-1 content-start gap-5 lg:self-stretch lg:border-l lg:border-border lg:pl-3"
             aria-label="Destination and activity"
           >
             <section className="track-panel flex gap-3 border-b-0 px-3 py-5" aria-labelledby="destination-heading">
-              <span className="grid size-9 shrink-0 place-items-center border border-border text-primary">
+              <span className="grid size-6 shrink-0 place-items-center text-primary">
                 <FolderOpen size={18} aria-hidden="true" />
               </span>
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <h2 id="destination-heading" className="text-base font-semibold">
                   Download destination
                 </h2>
-                <p className="mt-1 font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]">
-                  {outputDirectory
-                    ? Array.from(outputDirectory.matchAll(/[^/\\]+[/\\]?|[/\\]/g), ({ 0: part, index }) => (
-                        <Fragment key={index}>
-                          {part}
-                          <wbr />
-                        </Fragment>
-                      ))
-                    : configError || "Loading…"}
-                </p>
+                {outputDirectory ? (
+                  <Popover>
+                    <PopoverTrigger
+                      render={<Button variant="plain" size="inline" align="start" fullWidth />}
+                      aria-label={`Show full download path ${outputDirectory}`}
+                    >
+                      <span dir="rtl" className="min-w-0 truncate text-left font-mono text-xs text-muted-foreground">
+                        <bdi dir="ltr">{outputDirectory}</bdi>
+                      </span>
+                      <ChevronDown aria-hidden="true" data-icon="inline-end" />
+                    </PopoverTrigger>
+                    <PopoverContent align="start">
+                      <PopoverTitle>Download path</PopoverTitle>
+                      <PopoverDescription>
+                        <code className="select-all [overflow-wrap:anywhere]">{outputDirectory}</code>
+                      </PopoverDescription>
+                      <CopyButton label="Copy path" value={outputDirectory} variant="outline" />
+                    </PopoverContent>
+                  </Popover>
+                ) : (
+                  <p className="mt-1 text-xs text-muted-foreground">{configError || "Loading…"}</p>
+                )}
               </div>
             </section>
             {hasPollError && (

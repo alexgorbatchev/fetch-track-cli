@@ -28,7 +28,9 @@ export const entries: readonly IEntry[] = [
     code: "P03",
     name: "Download destination",
     description: "Shows the server folder that receives completed audio files.",
-    adjustments: [["Folder", "The operator sets the path through the server environment."]],
+    adjustments: [
+      ["Folder", "The operator sets the path through the server environment. Open the path to copy it in full."],
+    ],
     keywords: "mount music assistant output path",
   },
   {

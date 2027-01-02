@@ -23,7 +23,9 @@ var entries = [
     code: "P03",
     name: "Download destination",
     description: "Shows the server folder that receives completed audio files.",
-    adjustments: [["Folder", "The operator sets the path through the server environment."]],
+    adjustments: [
+      ["Folder", "The operator sets the path through the server environment. Open the path to copy it in full."]
+    ],
     keywords: "mount music assistant output path"
   },
   {
@@ -62,12 +64,12 @@ var screens = [
         "x": 791,
         "y": 206,
         "width": 393,
-        "height": 81
+        "height": 85
       },
       {
         "code": "P04",
         "x": 791,
-        "y": 307,
+        "y": 311,
         "width": 393,
         "height": 204
       }
