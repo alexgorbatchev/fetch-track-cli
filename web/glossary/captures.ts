@@ -21,6 +21,7 @@ const config: IGlossaryConfig = {
       async prepare(page) {
         const query = page.locator("#query");
         if ("fill" in query && typeof query.fill === "function") await query.fill("Example Artist – Example Track");
+        await page.evaluate(() => document.getElementById("query")?.blur());
       },
     },
   },

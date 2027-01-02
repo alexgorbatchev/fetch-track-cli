@@ -367,7 +367,7 @@ export function FetchTrack(): ReactElement {
           <p className="mt-2 text-sm text-muted-foreground">Search by artist and title or paste a direct track link.</p>
         </div>
 
-        <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)] lg:gap-x-3">
+        <div className="grid grid-cols-1 items-start lg:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)] lg:gap-x-3">
           <form
             className="track-panel border-b-0 lg:border-b"
             onSubmit={(event) => {
