@@ -3,32 +3,6 @@
 @import "@alexgorbatchev/shadcn/fonts.css";
 @import "@alexgorbatchev/shadcn/sources/core.css";
 
-:root[data-theme="dark"] {
-  --background: #121313;
-  --foreground: #f0efea;
-  --card: #181a19;
-  --muted: #232622;
-  --muted-foreground: #a7ada3;
-  --border: #353934;
-  --input: #41443f;
-  --primary: #d6f78a;
-  --primary-foreground: #202712;
-  --ring: #d6f78a;
-}
-
-:root[data-theme="light"] {
-  --background: #f6f7f2;
-  --foreground: #1c211a;
-  --card: #fff;
-  --muted: #eef0e8;
-  --muted-foreground: #576052;
-  --border: #d0d7cb;
-  --input: #bdc6b7;
-  --primary: #405811;
-  --primary-foreground: #fff;
-  --ring: #526930;
-}
-
 @layer base {
   body {
     min-width: 300px;
@@ -36,10 +10,6 @@
 }
 
 @layer components {
-  .track-workspace {
-    font-family: system-ui, sans-serif;
-  }
-
   .track-panel {
     border: 1px solid var(--border);
     background: var(--card);

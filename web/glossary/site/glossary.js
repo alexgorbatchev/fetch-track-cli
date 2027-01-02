@@ -55,7 +55,7 @@ var screens = [
         "x": 97,
         "y": 473,
         "width": 663,
-        "height": 304
+        "height": 336
       },
       {
         "code": "P03",
