@@ -8,24 +8,24 @@ Package {
     deps: [
         Dep {
             name: "cli_command_kit"
-            source: .Git { url: "https://github.com/alexgorbatchev/cli-command-kit-blood.git", rev: "9bbf324d5a441079a7ea0456b1485f69caab82af" }
+            source: .Git { url: "https://github.com/alexgorbatchev/cli-command-kit-blood.git", rev: "96f563d5d68e440d88d0ea66b2255caef8c0a337" }
             caps: [.Env, .Fs, .Process, .Stdio]
         },
         Dep {
             name: "cli_event_stream"
-            source: .Git { url: "https://github.com/alexgorbatchev/cli-event-stream-blood.git", rev: "97ba5d60b78e1d4ceeb391e054ac34bd774eb707" }
+            source: .Git { url: "https://github.com/alexgorbatchev/cli-event-stream-blood.git", rev: "146fffe95c616fe5a354bf5bf3b1de24bbe11b85" }
             caps: [.Env, .Net, .Scheduler, .Stdio]
             allow_ffi: true
         },
         Dep {
             name: "cli_deps"
-            source: .Git { url: "https://github.com/alexgorbatchev/cli-deps-blood.git", rev: "92bccec0703c0c70e51d9f19a92a3fce6ff4346d" }
+            source: .Git { url: "https://github.com/alexgorbatchev/cli-deps-blood.git", rev: "e321f22390219b575024d1bf8ac9de3d94817abe" }
             caps: [.Env, .Fs, .Process]
             allow_ffi: true
         },
         Dep {
             name: "audio_metadata"
-            source: .Git { url: "https://github.com/alexgorbatchev/audio-metadata-blood.git", rev: "a02cb64bca4758f279c8e288181dd8f72e187c66" }
+            source: .Git { url: "https://github.com/alexgorbatchev/audio-metadata-blood.git", rev: "1ebf20f1e4b9fca10edbea468211f0d7e118147d" }
             caps: [.Clock, .Env, .Fs, .Process, .Random]
             allow_ffi: true
         }
